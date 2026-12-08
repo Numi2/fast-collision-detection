@@ -2,6 +2,8 @@
 
 Numan Thabit (@Numi2), December 8, 2026. Tested on Apple M4 Pro (macmini) and Apple M6 (numi). The pinned upstream parent was `f5e11f4`, including the merged relative-bounds change. [PR #41](https://github.com/LuckyIYI/fast-collision-detection/pull/41)
 
+[Leaf ID pruning pull request](https://github.com/LuckyIYI/fast-collision-detection/pull/46) · [Swept contact recovery pull request](https://github.com/LuckyIYI/fast-collision-detection/pull/47)
+
 ## Where the changes paid off
 
 On both GPUs, moving 32K fold had 7,546 missed edge Top-4 slots at evaluation frame 15. The swept fix cut that to **8** (385,688 of 385,696). Across all three evaluation frames, edge Top-4 recall rose from **99.312% to 99.988%** on fold. The speed change lowered centered stride-one fold GPU time from **1.568 to 1.502 ms** on macmini and **1.789 to 1.690 ms** on numi. These results measure the two changes independently.
@@ -84,18 +86,33 @@ Elapsed milliseconds include constructing a fresh mesh and engine, the full 25-s
 
 | GPU | Revision | 32K scene | Offset | Stride | Total ms | Paired time change |
 | --- | --- | --- | --- | --- | --- | --- |
-| M4 Pro | Leaf IDs | Shear | 0 fixed | 1 | 100.2 → 99.8 | -0.7% |
-| M4 Pro | Leaf IDs | Shear | 64 fixed | 1 | 108.6 → 107.8 | -0.1% |
-| M4 Pro | Leaf IDs | Fold | 0 fixed | 1 | 107.7 → 106.6 | -0.1% |
-| M4 Pro | Leaf IDs | Fold | 64 fixed | 1 | 120.4 → 117.7 | -0.9% |
-| M4 Pro | Swept union | Shear | 0.0625 ramp | 2 | 107.4 → 107.8 | +1.9% |
-| M4 Pro | Swept union | Fold | 0.0625 ramp | 2 | 125.7 → 127.3 | +0.9% |
+| M4 Pro | Leaf IDs | Shear | 0 fixed | 1 | 100.2 → 99.6 | -0.4% |
+| M4 Pro | Leaf IDs | Shear | 64 fixed | 1 | 108.0 → 107.5 | +0.1% |
+| M4 Pro | Leaf IDs | Fold | 0 fixed | 1 | 107.1 → 106.3 | -0.3% |
+| M4 Pro | Leaf IDs | Fold | 64 fixed | 1 | 117.9 → 116.4 | -1.5% |
+| M4 Pro | Swept union | Shear | 0.0625 ramp | 2 | 107.5 → 108.1 | +0.6% |
+| M4 Pro | Swept union | Fold | 0.0625 ramp | 2 | 125.2 → 125.9 | +0.8% |
 | M6 | Leaf IDs | Shear | 0 fixed | 1 | 89.9 → 92.0 | -0.4% |
 | M6 | Leaf IDs | Shear | 64 fixed | 1 | 97.7 → 106.0 | +5.4% |
 | M6 | Leaf IDs | Fold | 0 fixed | 1 | 98.7 → 104.0 | +7.0% |
 | M6 | Leaf IDs | Fold | 64 fixed | 1 | 115.6 → 108.2 | -7.0% |
 | M6 | Swept union | Shear | 0.0625 ramp | 2 | 109.6 → 111.2 | +1.9% |
 | M6 | Swept union | Fold | 0.0625 ramp | 2 | 123.5 → 125.7 | +1.1% |
+
+## Repeated stock scoreboard
+
+Median summed GPU ms over six fresh invocations of the unmodified Suite v3 driver per revision on each Mac. All six revision orders were exercised. The raw Markdown and JSON retain every run.
+
+| GPU | Revision | Stride 1, sum ms | Stride 2, sum ms |
+| --- | --- | --- | --- |
+| M4 Pro | Upstream | 6.761 | 4.671 |
+| M4 Pro | Leaf IDs | 6.413 | 4.657 |
+| M4 Pro | Swept union | 6.683 | 4.947 |
+| M6 | Upstream | 6.165 | 3.897 |
+| M6 | Leaf IDs | 5.839 | 3.795 |
+| M6 | Swept union | 6.050 | 3.966 |
+
+**Combined patches.** Both patches applied together matched the swept-only result on all 2,100 frame comparisons per GPU across the 12 scenes, both strides and three motion ramps. The speed tables compare each change to upstream independently.
 
 ## Why shared leaf packets lost
 
@@ -104,6 +121,8 @@ With four or eight query lanes staging a candidate leaf’s endpoints in threadg
 ## Highest-value next experiment
 
 **Tighten only the second swept traversal using the midpoint’s partners.** On the 0.0625 ramp, edge partner overlap between the two predicted poses measured 86.0–92.6% on shear and 87.8–91.0% on fold, across the three evaluation frames. Here overlap means twice the number of common IDs divided by the sum of the two list sizes. At fixed topology the swept fix already records the midpoint spans. Re-evaluate those candidates at the endpoint and use the farthest qualifying distance as a conservative starting radius only when there are K distinct valid partners. Preserve the original child visitation and the rule for ties when pruning. The performance gate is the entire fast frame, including both refits and the new distance work. The correctness gate is equality of the complete directed output, including tied partners. These measurements establish candidate overlap. The speed of this experiment is unmeasured.
+
+An independent reconstruction of each pose reproduced the integrated contact union in all 24 sampled VT/EE comparisons on each GPU. On the 0.0625 fold ramp, **45.1–58.5% of all edge owners retained all eight identical Top-K partners at the endpoint**. The equivalent lower bound on shear was **2.0–14.0%**. Additional midpoint partners may still be within radius after dropping out of the endpoint Top-K. This makes fold the first workload for a prototype.
 
 PR #45, opened during these measurements, already implements a previous-frame Metal warm start and explicitly disables it for the second swept pass. The author reports a stride-one speed gain and changed pair identities at ties. On a third Apple M4, an independent A/B replay of its published head (`11e9eaa`) differed from upstream on 167 of 200 frame comparisons for the two 32K scenes, fixed 0/+64 and both strides. This records ID differences only. Distance and recall were outside this comparison. PR #20 also explores temporal warm starts and layout. PR #44 addresses near-parallel distance conditioning. The proposed experiment specifically targets within-frame reuse and exact tied contact IDs. [PR #45](https://github.com/LuckyIYI/fast-collision-detection/pull/45) · [PR #20](https://github.com/LuckyIYI/fast-collision-detection/pull/20) · [PR #44](https://github.com/LuckyIYI/fast-collision-detection/pull/44)
 

@@ -1,5 +1,5 @@
 Building for production...
-[0/16] /Users/home/Documents/Codex/2026-12-08/https-github-com-luckyiyi-fast-collision-2/work/swept-packets.nosync/speed/.build/arm64-apple-macosx/release/FastCollisionPackageTests.derived/runner.swift
+[0/16] ./.build/arm64-apple-macosx/release/FastCollisionPackageTests.derived/runner.swift
 [1/16] Write sources
 [6/16] Copying GridHash.metal
 [7/16] Copying Bvh8.metal

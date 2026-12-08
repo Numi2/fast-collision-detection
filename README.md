@@ -39,8 +39,14 @@ After the production build, the following commands run the within-SIMD-group pac
 ```bash
 bash repro/experiments/build.sh /tmp/fcd-two-poses
 cd /tmp/fcd-two-poses/bin
-SHADERS=release,packet,packet4,packet8,cache,cachedir,cacheids MODE=time FRAMES=25 REPS=9 STRIDES=1 OFFSETS=0,64 ./Lab packets.json
-SHADERS=release,lock4,lock8,leafleaf,leafdense,leafalways MODE=time FRAMES=25 REPS=9 STRIDES=1 OFFSETS=0,64 ./Lab sharing.json
+SHADERS=release,packet,packet4,packet8,cache,cachedir,cacheids MODE=time FRAMES=25 REPS=7 STRIDES=1 OFFSETS=0,64 ./Lab packets.json
+SHADERS=release,lock4,lock8,leafleaf,leafdense,leafalways MODE=time FRAMES=25 REPS=7 STRIDES=1 OFFSETS=0,64 ./Lab sharing.json
 ```
 
 To reproduce the combined-patch check, copy the swept source tree to a new directory, apply `repro/leaf-mask.patch` there, and use that directory as `SOURCE_SPEED` when running `production.py` from the build directory. Use `ARMS=swept,speed MODE=equal MOTION=1 SCENES=all OFFSETS=0,0.0625,64 STRIDES=1,2 ./Replay comparison.json` from `bin`. File integrity can be checked with `shasum -a 256 -c SHA256SUMS` from the evidence directory.
+
+To repeat the five additional stock scoreboard rounds in their original order, run `bash repro/repeat-score.sh /tmp/fcd-two-poses`. To count distinct midpoint owners with all eight partners also in the endpoint Top-K, copy `repro/overlap.swift` into the build directory and run `python3 /absolute/path/to/repro/overlap-build.py` from there. Then run `./bin/Overlap overlap.json`. The driver first compares the union of both independently reconstructed poses against the integrated swept result. An owner counted in `fullShared` gives a lower bound on cases where rescoring could initialize a finite K-th radius.
+
+The PR #45 comparison used its public head `11e9eaa2e12ed003d7cad6434a1f9b32d84812b6` as `SOURCE_SPEED`, with `MODE=equal ARMS=baseRoom,speedRoom SCENES=32K OFFSETS=0,64 STRIDES=1,2`. The file `review45-32k.json` records frame-level ID differences on an Apple M4.
+
+The Python compatibility check loaded the updated wrapper against the baseline-capacity Metal library lacking the sized symbols. All three pre-existing Python regressions passed through the fallback. To reproduce, redirect `fast_collision._find_library` to the upstream release dylib before importing the two existing test modules.

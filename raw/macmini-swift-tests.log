@@ -1,5 +1,5 @@
 Building for production...
-[0/16] /private/tmp/fcd-relative.K9M6iO/swept-next/swept-api-tests/.build/arm64-apple-macosx/release/FastCollisionPackageTests.derived/runner.swift
+[0/16] ./.build/arm64-apple-macosx/release/FastCollisionPackageTests.derived/runner.swift
 [0/16] Copying GridHash.metal
 [2/16] Copying Bvh8.metal
 [2/16] Write sources

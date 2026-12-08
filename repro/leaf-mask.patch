@@ -1,0 +1,45 @@
+diff --git a/Sources/FastCollision/FastCollisionEngine.swift b/Sources/FastCollision/FastCollisionEngine.swift
+index 04a75c3..507debd 100644
+--- a/Sources/FastCollision/FastCollisionEngine.swift
++++ b/Sources/FastCollision/FastCollisionEngine.swift
+@@ -251,11 +251,15 @@ public final class FastCollisionEngine {
+                 faceVerts[k] = SIMD4<UInt32>(mesh.faces[fid*3], mesh.faces[fid*3+1], mesh.faces[fid*3+2], UInt32(fid))
+             }
+             let edgeOrder = CollisionMesh.buildBvh8Order(centroids: edgeCentroids, compIds: edgeComps, numLevels: edgeLevels)
+-            var edgeVerts = [SIMD4<UInt32>](repeating: .zero, count: e)
++            // The edge records are followed by two uint4s per leaf, containing its
++            // eight original IDs. Zero padding can never own a pair.
++            let idVectors = 2 * Int(edgeCounts[0])
++            var edgeVerts = [SIMD4<UInt32>](repeating: .zero, count: e + idVectors)
+             var slotForEdge = [Int](repeating: 0, count: e)
+             for k in 0..<e {
+                 let eid = Int(edgeOrder[k])
+                 slotForEdge[eid] = k
++                edgeVerts[e + k / 4][k % 4] = UInt32(eid)
+                 edgeVerts[k] = SIMD4<UInt32>(mesh.edges[eid*2], mesh.edges[eid*2+1], UInt32(eid), 0)
+             }
+             // The fourth lane stores the earliest BVH slot with a higher mesh edge ID.
+diff --git a/Sources/FastCollision/Resources/Bvh8.metal b/Sources/FastCollision/Resources/Bvh8.metal
+index 0c963a1..4b2c996 100644
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -1393,13 +1393,17 @@ inline void bvh8QueryBoth(
+                     uint skip = min(8u, firstCandidate - pBase);
+                     mask &= (0xFFu << skip);
+                 }
++                // Reject backward and padded slots before loading candidate endpoints.
++                device const uint4* leafIDs = edgeVertsOrdered + edgeU.primCount + curIdx * 2u;
++                uint4 loIDs = leafIDs[0], hiIDs = leafIDs[1];
++                uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), loIDs > origE)
++                           | select(uint4(0), uint4(16, 32, 64, 128), hiIDs > origE);
++                mask &= bits.x | bits.y | bits.z | bits.w;
+                 if (mask != 0u) {
+                     while (mask != 0u) {
+                         uint c = ctz(mask);
+                         mask &= (mask - 1u);
+                         uint4 ov = edgeVertsOrdered[pBase + c];
+-                        // Rank contacts for the lower mesh edge ID, independent of BVH order.
+-                        if (ov.z <= origE) continue;
+                         uint v0 = ov.x, v1 = ov.y;
+                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
+                         float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);

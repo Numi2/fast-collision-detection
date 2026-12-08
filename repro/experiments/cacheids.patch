@@ -1,0 +1,36 @@
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -994,6 +994,10 @@
+                 b += (b - prevPos4[ev.y].xyz) * pScale;
+             }
+ #endif
++            device float4* ordered = reinterpret_cast<device float4*>(reinterpret_cast<device Bvh8Node*>(edgeFrame + 1) + bvh8NodeCount(edgeU));
++            ordered[idx * 3u] = float4(a, as_type<float>(ev.x));
++            ordered[idx * 3u + 1u] = float4(b, 0);
++            ordered[idx * 3u + 2u] = as_type<float4>(ev);
+             lo = min(a, b);
+             hi = max(a, b);
+         }
+@@ -1379,6 +1383,7 @@
+ 
+         device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+         device const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<device const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
++        device const float4* ordered = reinterpret_cast<device const float4*>(reinterpret_cast<device const Bvh8Node*>(edgeFrame + 1) + bvh8NodeCount(edgeU));
+         while (hasNode) {
+             uint idx = edgeU.levelOffset[curLvl] + curIdx;
+             Bvh8Node nd = queryNodes[idx];
+@@ -1397,12 +1402,12 @@
+                     while (mask != 0u) {
+                         uint c = ctz(mask);
+                         mask &= (mask - 1u);
+-                        uint4 ov = edgeVertsOrdered[pBase + c];
++                        uint4 ov = as_type<uint4>(ordered[3u * (pBase + c) + 2u]);
+                         // Rank contacts for the lower mesh edge ID, independent of BVH order.
+                         if (ov.z <= origE) continue;
+                         uint v0 = ov.x, v1 = ov.y;
+                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
+-                        float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
++                        float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, ordered[3u * (pBase + c)].xyz, ordered[3u * (pBase + c) + 1u].xyz);
+                         if (d2 < r2) {
+                             if (d2 >= BVH_CREASE_R2) {
+                                 bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);

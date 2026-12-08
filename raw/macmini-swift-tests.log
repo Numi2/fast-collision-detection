@@ -1,0 +1,47 @@
+Building for production...
+[0/16] /private/tmp/fcd-relative.K9M6iO/swept-next/swept-api-tests/.build/arm64-apple-macosx/release/FastCollisionPackageTests.derived/runner.swift
+[0/16] Copying GridHash.metal
+[2/16] Copying Bvh8.metal
+[2/16] Write sources
+[5/16] Copying StKnn.metal
+[5/16] Write sources
+[9/16] Write swift-version-3CD7052B146186F2.txt
+[11/17] Compiling FastCollision CollisionMesh.swift
+[12/20] Compiling FastCollisionC FastCollisionC.swift
+[12/20] Write Objects.LinkFileList
+[13/20] Linking libFastCollisionC.dylib
+[15/20] Compiling fcd_bench Oracle.swift
+[15/20] Write Objects.LinkFileList
+[16/20] Linking fcd-bench
+[18/20] Compiling FastCollisionTests BackendSwitchTests.swift
+[19/21] Compiling FastCollisionPackageTests runner.swift
+[19/21] Write Objects.LinkFileList
+[20/21] Linking FastCollisionPackageTests
+Build complete! (10.75s)
+Test Suite 'All tests' started at 2026-12-08 22:12:11.895.
+Test Suite 'FastCollisionPackageTests.xctest' started at 2026-12-08 22:12:11.901.
+Test Suite 'BackendSwitchTests' started at 2026-12-08 22:12:11.901.
+Test Case '-[FastCollisionTests.BackendSwitchTests testSwitchingToBVHBuildsTheTreeAndUsesTheRequestedTopK]' started.
+Test Case '-[FastCollisionTests.BackendSwitchTests testSwitchingToBVHBuildsTheTreeAndUsesTheRequestedTopK]' passed (0.745 seconds).
+Test Suite 'BackendSwitchTests' passed at 2026-12-08 22:12:12.646.
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.745 (0.745) seconds
+Test Suite 'EdgePruningTests' started at 2026-12-08 22:12:12.646.
+Test Case '-[FastCollisionTests.EdgePruningTests testPruningEmptyChildrenPreservesTheFourthTiedEdge]' started.
+Test Case '-[FastCollisionTests.EdgePruningTests testPruningEmptyChildrenPreservesTheFourthTiedEdge]' passed (0.004 seconds).
+Test Case '-[FastCollisionTests.EdgePruningTests testRelativeEdgeBoundsFollowTwoMovingPatches]' started.
+Test Case '-[FastCollisionTests.EdgePruningTests testRelativeEdgeBoundsFollowTwoMovingPatches]' passed (0.003 seconds).
+Test Suite 'EdgePruningTests' passed at 2026-12-08 22:12:12.653.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.007 (0.008) seconds
+Test Suite 'SweptUnionTests' started at 2026-12-08 22:12:12.653.
+Test Case '-[FastCollisionTests.SweptUnionTests testSweptUnionAndExplicitLimits]' started.
+Test Case '-[FastCollisionTests.SweptUnionTests testSweptUnionAndExplicitLimits]' passed (0.317 seconds).
+Test Suite 'SweptUnionTests' passed at 2026-12-08 22:12:12.970.
+	 Executed 1 test, with 0 failures (0 unexpected) in 0.317 (0.317) seconds
+Test Suite 'FastCollisionPackageTests.xctest' passed at 2026-12-08 22:12:12.970.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 1.069 (1.069) seconds
+Test Suite 'All tests' passed at 2026-12-08 22:12:12.970.
+	 Executed 4 tests, with 0 failures (0 unexpected) in 1.069 (1.076) seconds
+◇ Test run started.
+↳ Testing Library Version: 1902
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

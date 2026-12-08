@@ -1,0 +1,97 @@
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -1195,6 +1195,7 @@
+           | (uint(d21.w <= r2H) << 7u));
+ }
+ 
++struct PacketEdge { uint4 ids; float3 a; float3 b; };
+ template<bool filterWide, bool localEdges = false>
+ inline void bvh8QueryBoth(
+     constant Bvh8Params& faceU,
+@@ -1213,6 +1214,7 @@
+     device uint* eePair1,
+     device const uint4* vertAdj8,
+     device const uint4* edgeChildMaxIDs,
++    threadgroup PacketEdge* packets, threadgroup uint4* bounds,
+     uint tgId,
+     uint lid,
+     uint tgSize, float3 origin = float3(0.0f)
+@@ -1379,7 +1381,23 @@
+ 
+         device const float4* edgeFrame = reinterpret_cast<device const float4*>(edgeNodes) + bvh8EdgeFrameSlot(edgeU);
+         device const Bvh8Node* queryNodes = localEdges ? reinterpret_cast<device const Bvh8Node*>(edgeFrame + 1) : edgeNodes;
+-        while (hasNode) {
++        const uint lane = lid % 8u;
++        const uint packet = lid / 8u;
++        while (simd_any(hasNode)) {
++            uint leaf = (hasNode && curLvl == 0u) ? curIdx : 0xffffffffu;
++            uint leader = simd_shuffle(leaf, ushort((lid & 31u) - lane));
++            bool share = leader != 0xffffffffu && leader == leaf;
++            uint group = ((1u << 8u) - 1u) << ((lid & 31u) - lane);
++            bool load = popcount(simd_or(share ? 1u << (lid & 31u) : 0u) & group) >= 3u;
++            if (load) {
++                for (uint c = lane; c < 8u; c += 8u) {
++                    uint idx = min(leader * 8u + c, edgeU.primCount - 1u);
++                    uint4 ev = edgeVertsOrdered[idx];
++                    packets[packet*8u + c] = PacketEdge{ev,pos4[ev.x].xyz,pos4[ev.y].xyz};
++                }
++            }
++            simdgroup_barrier(mem_flags::mem_threadgroup);
++            if (hasNode) {
+             uint idx = edgeU.levelOffset[curLvl] + curIdx;
+             Bvh8Node nd = queryNodes[idx];
+             uint mask = bvh8CompactHits(nd, loH, hiH, r2H);
+@@ -1397,12 +1415,12 @@
+                     while (mask != 0u) {
+                         uint c = ctz(mask);
+                         mask &= (mask - 1u);
+-                        uint4 ov = edgeVertsOrdered[pBase + c];
++                        uint4 ov = share && load ? packets[packet*8u+c].ids : edgeVertsOrdered[pBase+c];
+                         // Rank contacts for the lower mesh edge ID, independent of BVH order.
+                         if (ov.z <= origE) continue;
+                         uint v0 = ov.x, v1 = ov.y;
+                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
+-                        float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, pos4[v0].xyz, pos4[v1].xyz);
++                        float d2 = bvhEdgeDistSqFast(p0, d1, aLen2, invA, share && load ? packets[packet*8u+c].a : pos4[v0].xyz, share && load ? packets[packet*8u+c].b : pos4[v1].xyz);
+                         if (d2 < r2) {
+                             if (d2 >= BVH_CREASE_R2) {
+                                 bool4 nearV0 = (adj00 == v0) | (adj01 == v0) | (adj10 == v0) | (adj11 == v0);
+@@ -1482,6 +1500,8 @@
+                     hasNode = false;
+                 }
+             }
++            }
++            simdgroup_barrier(mem_flags::mem_threadgroup);
+         }
+ 
+         uint simdTotal = simd_sum(topCnt);
+@@ -1521,6 +1541,8 @@
+     uint lid [[thread_index_in_threadgroup]],
+     uint tgSize [[threads_per_threadgroup]]
+ ) {
++    threadgroup PacketEdge packets[128];
++    threadgroup uint4 bounds[96];
+     float3 magnitude;
+     if (tgId < vtTgCount) {
+         uint tid = tgId * tgSize + lid;
+@@ -1540,15 +1562,15 @@
+         if (any(origin != 0.0f) && simd_all(fits) && simd_any(any(magnitude * 0x1p-10f >= edgeU.queryRadius))) {
+             bvh8QueryBoth<true, true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
+                                      faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1,
+-                                     vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize, origin);
++                                     vertAdj8, edgeChildMaxIDs, packets, bounds, tgId, lid, tgSize, origin);
+             return;
+         }
+     }
+     if (simd_any(any(magnitude * 0x1p-10f >= faceU.queryRadius))) {
+         bvh8QueryBoth<true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
+-                            faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize);
++                            faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, packets, bounds, tgId, lid, tgSize);
+     } else {
+         bvh8QueryBoth<false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
+-                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize);
+-    }
+-}
++                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, packets, bounds, tgId, lid, tgSize);
++    }
++}

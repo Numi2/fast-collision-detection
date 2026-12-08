@@ -1,0 +1,17 @@
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -1393,6 +1393,14 @@
+                     uint skip = min(8u, firstCandidate - pBase);
+                     mask &= (0xFFu << skip);
+                 }
++                // Read eight original IDs together before loading candidate metadata.
++                if (popcount(mask) > 2u) {
++                    uint offset = (bvh8NodeCount(edgeU) - edgeU.levelCount[0] + curIdx) * 2u;
++                    uint4 a = edgeChildMaxIDs[offset], b = edgeChildMaxIDs[offset + 1u];
++                    uint4 bits = select(uint4(0), uint4(1,2,4,8), a > origE) |
++                                 select(uint4(0), uint4(16,32,64,128), b > origE);
++                    mask &= bits.x | bits.y | bits.z | bits.w;
++                }
+                 if (mask != 0u) {
+                     while (mask != 0u) {
+                         uint c = ctz(mask);

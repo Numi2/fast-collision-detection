@@ -85,11 +85,22 @@
 +            let stride = ["wboth","wleaf","exactleaf","exactid"].contains(shader) ? 192 : ["side","leafsq","localid"].contains(shader) ? 112 : ["local","block","tile"].contains(shader) ? 16 : 0
 +            let et = Int(edgeCounts.reduce(0,+)), ft = Int(faceCounts.reduce(0,+))
 +            faceNodes = FastCollisionEngine.makeZeroBuf(device, ft*96 + Int(faceCounts.dropFirst().reduce(0,+))*192 + fExtra)
-+            edgeNodes = FastCollisionEngine.makeZeroBuf(device, et*96 + Int(edgeCounts.dropFirst().reduce(0,+))*192 + Int(edgeCounts[0])*stride + 16)
++            edgeNodes = FastCollisionEngine.makeZeroBuf(device, et*96 + Int(edgeCounts.dropFirst().reduce(0,+))*192 + Int(edgeCounts[0])*stride + 16 + (["dual","guarded","release","strict"].contains(shader) ? et*96 : 0))
              pos4A        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
              pos4B        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
              predPos4     = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
-@@ -567,6 +586,7 @@
+@@ -434,7 +453,9 @@
+         bufStandaloneVtF      = Self.makeZeroBuf(device, maxVtPairs * 4)
+         bufStandaloneEe0      = Self.makeZeroBuf(device, maxEePairs * 4)
+         bufStandaloneEe1      = Self.makeZeroBuf(device, maxEePairs * 4)
+-        bufStandaloneCounters = Self.makeZeroBuf(device, 64)
++        let leaves = (e + 7) / 8
++        let reuseWords = ProcessInfo.processInfo.environment["LEAF_REUSE"] == "1" ? (leaves * leaves + 31) / 32 : 0
++        bufStandaloneCounters = Self.makeZeroBuf(device, 64 + 2 * reuseWords * 4)
+         // Keep BVH construction in setup for BVH callers. Other backends can switch later.
+         if config.backend == .bvh8 { _ = bvh8Buffers }
+     }
+@@ -567,6 +588,7 @@
              enc.setBuffer(eePair0, offset: 0, index: 12)
              enc.setBuffer(eePair1, offset: 0, index: 13)
              enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
@@ -97,7 +108,7 @@
              enc.dispatchThreadgroups(MTLSize(width: Int(vtTgCount) + eeTgCount, height: 1, depth: 1),
                                       threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
  
-@@ -642,6 +662,7 @@
+@@ -642,6 +664,7 @@
                  enc.setBuffer(eePair0, offset: 0, index: 12)
                  enc.setBuffer(eePair1, offset: 0, index: 13)
                  enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
@@ -105,7 +116,7 @@
                  enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
                                           threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
              }
-@@ -952,6 +973,138 @@
+@@ -952,6 +975,148 @@
          return (vtCnt, eeCnt, gpuMs)
      }
  
@@ -224,6 +235,16 @@
 +        return spans + [(cmd.gpuEndTime-cmd.gpuStartTime)*1000]
 +    }
 +
++    public func clearReuseCounts() {
++        memset(bufStandaloneCounters.contents(), 0, bufStandaloneCounters.length)
++    }
++    public func reuseCounts() -> [Int] {
++        let words = (bufStandaloneCounters.length - 64) / 8
++        let bits = bufStandaloneCounters.contents().assumingMemoryBound(to: UInt32.self).advanced(by: 16)
++        return (0..<2).map { table in
++            UnsafeBufferPointer(start: bits.advanced(by: table * words), count: words).reduce(0) { $0 + $1.nonzeroBitCount }
++        }
++    }
 +    public func traversalCounts() -> [UInt32] {
 +        Array(UnsafeBufferPointer(start:bufStandaloneCounters.contents().assumingMemoryBound(to:UInt32.self),count:8))
 +    }
@@ -246,7 +267,7 @@
          let res = positions.withUnsafeBufferPointer { positions in
 --- a/Sources/fcd-bench/main.swift
 +++ b/Sources/fcd-bench/main.swift
-@@ -556,197 +556,46 @@
+@@ -556,197 +556,50 @@
  print("# FastCollision Benchmark Scoreboard (`\(device.name)`)")
  print("Independent frozen CPU spatial-hash oracle | Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n")
  
@@ -323,8 +344,20 @@
 +        }
 +        if counts {
 +            for (j,e) in engines.enumerated(){
-+                _=frames[12].withUnsafeBufferPointer{e.detectRaw(positionsPtr:$0.baseAddress!,queryRadius:sc.queryRadius,outVtV:nil,outVtF:nil,outEe0:nil,outEe1:nil)}
-+                rows.append(["scene":sc.name,"shift":shift,"tag":tags[j],"step":12,"counts":e.traversalCounts()])
++                let reuse = env["LEAF_REUSE"] == "1"
++                for frame in (reuse ? [0, 12, 24] : [12]) {
++                    e.clearReuseCounts()
++                    _=frames[frame].withUnsafeBufferPointer{e.detectRaw(positionsPtr:$0.baseAddress!,queryRadius:sc.queryRadius,outVtV:nil,outVtF:nil,outEe0:nil,outEe1:nil)}
++                    rows.append(["scene":sc.name,"shift":shift,"tag":tags[j],"step":frame,"counts":e.traversalCounts(),"distinctLeafPairs":e.reuseCounts()])
+                 }
+-                if runIdx > 0 { continue }
+-
+-                var vtSet = Set<UInt64>()
+-                vtSet.reserveCapacity(r.vtV.count)
+-                for k in 0..<r.vtV.count {
+-                    let v = r.vtV[k], f = r.vtF[k]
+-                    if Int(v) >= mesh.vertexCount || Int(f) >= mesh.faceCount {
+-                        invalidCnt += 1; continue
 +            }
 +        } else {
 +            for rep in -1..<reps {
@@ -335,21 +368,11 @@
 +                        let j=(k+i+rep+tags.count)%tags.count
 +                        let t=try engines[j].stageStep(f,stride:1,sampleBuffer:samples,telemetry:nil,flip:(i+rep)%2==0)
 +                        if i>=5 {for x in t.indices{all[j][x]+=t[x]/20.0}}
-+                    }
-                 }
--                if runIdx > 0 { continue }
--
--                var vtSet = Set<UInt64>()
--                vtSet.reserveCapacity(r.vtV.count)
--                for k in 0..<r.vtV.count {
--                    let v = r.vtV[k], f = r.vtF[k]
--                    if Int(v) >= mesh.vertexCount || Int(f) >= mesh.faceCount {
--                        invalidCnt += 1; continue
--                    }
+                     }
 -                    let f0 = mesh.faces[Int(f) * 3], f1 = mesh.faces[Int(f) * 3 + 1], f2 = mesh.faces[Int(f) * 3 + 2]
 -                    if v == f0 || v == f1 || v == f2 { invalidCnt += 1; continue }
 -                    vtSet.insert(ExactCpuOracle.packKey(v, f))
--                }
+                 }
 -
 -                var eeSet = Set<UInt64>()
 -                eeSet.reserveCapacity(r.ee0.count)

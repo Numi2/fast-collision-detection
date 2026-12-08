@@ -85,7 +85,7 @@
 +            let stride = ["wboth","wleaf","exactleaf","exactid"].contains(shader) ? 192 : ["side","leafsq","localid"].contains(shader) ? 112 : ["local","block","tile"].contains(shader) ? 16 : 0
 +            let et = Int(edgeCounts.reduce(0,+)), ft = Int(faceCounts.reduce(0,+))
 +            faceNodes = FastCollisionEngine.makeZeroBuf(device, ft*96 + Int(faceCounts.dropFirst().reduce(0,+))*192 + fExtra)
-+            edgeNodes = FastCollisionEngine.makeZeroBuf(device, et*96 + Int(edgeCounts.dropFirst().reduce(0,+))*192 + Int(edgeCounts[0])*stride + 16 + (["dual","guarded","release"].contains(shader) ? et*96 : 0))
++            edgeNodes = FastCollisionEngine.makeZeroBuf(device, et*96 + Int(edgeCounts.dropFirst().reduce(0,+))*192 + Int(edgeCounts[0])*stride + 16 + (["dual","guarded","release","strict"].contains(shader) ? et*96 : 0))
              pos4A        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
              pos4B        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
              predPos4     = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
@@ -128,7 +128,7 @@
          let res = positions.withUnsafeBufferPointer { positions in
 --- a/Sources/fcd-bench/main.swift
 +++ b/Sources/fcd-bench/main.swift
-@@ -556,197 +556,96 @@
+@@ -556,197 +556,105 @@
  print("# FastCollision Benchmark Scoreboard (`\(device.name)`)")
  print("Independent frozen CPU spatial-hash oracle | Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n")
  
@@ -230,9 +230,10 @@
 +for sc in scenarios where env["ISLANDS"]=="1" || env["SPLIT"]=="1" || env["CASES"] == "1" || env["LARGE"]=="1" || (env["SCENES"]=="extra" && ["10K Unstructured Fold","12K Irregular Sleeve","Coarse-on-Fine Contact"].contains(sc.name)) || env["SCENES"]=="all" || sc.name.hasPrefix(env["SCENES"] ?? "32K") {
 +    let mesh=CollisionMesh(restPositions:sc.restPos,faces:sc.faces)
 +    for stride in strides {
-+        let engines=try names.map{ name in
++        let engines=try names.enumerated().map{ arm, name in
++            let extraRoom = env["ROOM"]=="1" || (env["CAPACITY"]=="1" && arm==1)
 +            setenv("SHADER",name,1)
-+            return try FastCollisionEngine(device:device,mesh:mesh,config:CollisionConfig(backend:.bvh8,queryRadius:sc.queryRadius,maxVtPairs: env["ROOM"]=="1" ? 8*stride*mesh.vertexCount : 0,maxEePairs: env["ROOM"]=="1" ? 8*stride*mesh.edgeCount : 0,bvhStride:stride,bvhTopK:Int(env["TOPK"] ?? "0")!))
++            return try FastCollisionEngine(device:device,mesh:mesh,config:CollisionConfig(backend:.bvh8,queryRadius:sc.queryRadius,maxVtPairs: extraRoom ? 8*stride*mesh.vertexCount : 0,maxEePairs: extraRoom ? 8*stride*mesh.edgeCount : 0,bvhStride:stride,bvhTopK:Int(env["TOPK"] ?? "0")!))
 +        }
 +        for shift in shifts {
 +            let count=min(sc.steps,cap)
@@ -243,7 +244,7 @@
 +                for i in 0..<mesh.vertexCount {for j in 0..<3 {frame[i*3+j] += (env["ISLANDS"]=="1" || env["SPLIT"]=="1") && i>=mesh.vertexCount/2 ? -delta[j] : delta[j]}}
 +                return frame
 +            }
-+            var mismatches = [[String:Any]]()
++            var mismatches = [[String:Any]](), capacity = [[String:Any]]()
 +            var trials=[[[Double]]](repeating:[],count:names.count),checks=0,totals=[0,0],diffs=0,clipped=0
 +            for rep in (mode=="equal" ? 0 : -1)..<(mode=="equal" ? 1:reps) {
 +                for e in engines {e.reset()}
@@ -260,7 +261,15 @@
 +                            let pairs=e.orderedPairs()
 +                            let raw=e.rawPairCounts()
 +                            if raw[0]>raw[2] || raw[1]>raw[3] {clipped+=1}
-+                            if let ref=oracle {checks+=1;if ref != pairs {
++                            if let ref=oracle {checks+=1;
++                                if env["CAPACITY"]=="1" {
++                                    let detail = (0..<2).map { t -> [Int] in
++                                        let bounded=Set(ref[t]), full=Set(pairs[t])
++                                        return [ref[t].count, pairs[t].count, bounded.count, full.count, full.subtracting(bounded).count, bounded.subtracting(full).count]
++                                    }
++                                    capacity.append(["step":i,"vt":detail[0],"ee":detail[1]])
++                                }
++                                if ref != pairs {
 +                                diffs += 1
 +                                let report: [String:Any] = ["shader":names[k],"step":i,"vt":ref[0] != pairs[0],"ee":ref[1] != pairs[1],"rVT":ref[0].count,"cVT":pairs[0].count,"rEE":ref[1].count,"cEE":pairs[1].count,"lostVT":Array(Set(ref[0]).subtracting(Set(pairs[0])).prefix(4)).map(String.init),"newVT":Array(Set(pairs[0]).subtracting(Set(ref[0])).prefix(4)).map(String.init),"lostEE":Array(Set(ref[1]).subtracting(Set(pairs[1])).sorted().prefix(10)).map(String.init),"newEE":Array(Set(pairs[1]).subtracting(Set(ref[1])).sorted().prefix(10)).map(String.init)]
 +                                mismatches.append(report)
@@ -412,7 +421,7 @@
 -}
 +                if rep>=0 {for k in names.indices{trials[k].append(ms[k])}}
 +            }
-+            rows.append(["scene":sc.name,"stride":stride,"shift":shift,"modes":names,"trials":trials,"checks":checks,"different":diffs,"mismatches":mismatches,"clippedEngineFrames":clipped,"pairs":totals])
++            rows.append(["scene":sc.name,"stride":stride,"shift":shift,"modes":names,"trials":trials,"checks":checks,"different":diffs,"mismatches":mismatches,"capacity":capacity,"clippedEngineFrames":clipped,"pairs":totals])
 +            print(sc.name,stride,shift,diffs,trials.map{$0.flatMap{$0}.reduce(0,+)/Double(max(1,reps*count))}); fflush(stdout)
 +        }
 +    }

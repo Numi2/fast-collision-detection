@@ -17,7 +17,7 @@ res=Sources/FastCollision/Resources
 "${metal[@]}" "src/$res/StKnn.metal" -o bin/st.metallib
 "${metal[@]}" "src/$res/GridHash.metal" -o bin/grid.metallib
 mkdir -p "variants/$res"
-for tag in ${SHADERS_TO_BUILD:-base ship local block mesh idrad keeptree single guarded base-count local-count owners-count idrad-count keeptree-count};do
+for tag in ${SHADERS_TO_BUILD:-base ship local block mesh idrad keeptree single guarded release strict release-count strict-count release-reuse-count base-count local-count owners-count idrad-count keeptree-count};do
  cp "src/$res/Bvh8.metal" "variants/$res/Bvh8.metal"
  if test "$tag" = ship;then
   (cd variants && git apply --include="$res/Bvh8.metal" "$scripts/pruning.patch")

@@ -2,6 +2,8 @@
 
 The largest measured gain was in repeated ST-kNN detector creation. On 32K shear, building a fresh mesh and returning its first contacts fell from 55.4 to 27.3 ms on the M4 Pro and from 445.3 to 21.3 ms on the M6 after the process had initialized Metal. Two further changes reduced synchronous per-frame time and improved recall on the irregular sleeve. All three submissions credit Numan Thabit (@Numi2), whom upstream already lists as a paper co-author for seven earlier merged contributions. [Upstream authors](https://github.com/LuckyIYI/fast-collision-detection/blob/149dc33a753974b044cf053ee772fe79e0456fd1/AUTHORS.md)
 
+PRs #38 and #39 merged into upstream as `d4211e7` and `7c999a2`. The rebased #35 passed CI and is awaiting review. On macmini, I applied #35 to the merged host changes at `d4211e7` and ran the native release scoreboard again. All five configurations passed all 12 scenes with zero invalid pairs. [Setup merge](https://github.com/LuckyIYI/fast-collision-detection/commit/d4211e75f5d66ba6ef59ff52039ec78e96039d25) · [Readback merge](https://github.com/LuckyIYI/fast-collision-detection/commit/7c999a280715a49a5fdcbeb2b1eeadde4117c01f)
+
 ## Results by workload
 
 | Workload | macmini · Apple M4 Pro | numi · Apple M6 | Change |

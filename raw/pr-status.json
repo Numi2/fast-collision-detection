@@ -1,0 +1,57 @@
+{
+  "35": {
+    "headRefOid": "07b87604715ab48a978cd53ba8f0649a4630dd43",
+    "mergeCommit": null,
+    "mergedAt": null,
+    "number": 35,
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "OPEN",
+    "statusCheckRollup": [
+      {
+        "name": "build-and-check",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS"
+      }
+    ],
+    "title": "Improve ST-kNN edge Top-4 recall on irregular meshes",
+    "url": "https://github.com/LuckyIYI/fast-collision-detection/pull/35"
+  },
+  "38": {
+    "headRefOid": "f23ef402182679acfd2b70a263dfe029b94e3e15",
+    "mergeCommit": {
+      "oid": "d4211e75f5d66ba6ef59ff52039ec78e96039d25"
+    },
+    "mergedAt": "2026-12-08T19:19:13Z",
+    "number": 38,
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "MERGED",
+    "statusCheckRollup": [
+      {
+        "name": "build-and-check",
+        "status": "COMPLETED",
+        "conclusion": "CANCELLED"
+      }
+    ],
+    "title": "Avoid BVH setup for ST-kNN and reuse Metal pipelines between detectors",
+    "url": "https://github.com/LuckyIYI/fast-collision-detection/pull/38"
+  },
+  "39": {
+    "headRefOid": "4db5696ede6b3b6c088039ca75547037143840a4",
+    "mergeCommit": {
+      "oid": "7c999a280715a49a5fdcbeb2b1eeadde4117c01f"
+    },
+    "mergedAt": "2026-12-08T19:19:02Z",
+    "number": 39,
+    "reviewDecision": "REVIEW_REQUIRED",
+    "state": "MERGED",
+    "statusCheckRollup": [
+      {
+        "name": "build-and-check",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS"
+      }
+    ],
+    "title": "Reduce synchronous Swift detection time by copying only emitted contacts",
+    "url": "https://github.com/LuckyIYI/fast-collision-detection/pull/39"
+  }
+}

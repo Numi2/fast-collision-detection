@@ -1,0 +1,8 @@
+clang++: warning: CUDA version 12.6 is only partially supported [-Wunknown-cuda-version]
+clang++: warning: CUDA version 12.6 is only partially supported [-Wunknown-cuda-version]
+clang++: warning: argument unused during compilation: '--cuda-gpu-arch=sm_80' [-Wunused-command-line-argument]
+clang++: warning: CUDA version 12.6 is only partially supported [-Wunknown-cuda-version]
+clang++: warning: argument unused during compilation: '--cuda-gpu-arch=sm_80' [-Wunused-command-line-argument]
+raw/fresh-st-knn.ptx: ASCII text
+raw/fresh-st-knn.o:   ELF 64-bit LSB relocatable, x86-64, version 1 (SYSV), not stripped
+raw/fresh-engine.o:   ELF 64-bit LSB relocatable, x86-64, version 1 (SYSV), not stripped

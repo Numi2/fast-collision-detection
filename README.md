@@ -29,3 +29,25 @@ M4 Pro used the runtime Metal compiler for setup, readback, and the official sco
 - **ST-kNN.** Each pull-request arm uses its original buffer bindings. The local joint arm uses #36's VT kernel and strict crease predicate, #35's rotating probes on high-valence meshes, and the #36 EE kernel elsewhere. Quality figures use five independent replays against the frozen tie-aware three-substep oracle. Full-suite GPU timings use 36 paired replays with one warm-up. The follow-up kernels in `repro/low.py` optimize the ordinary-valence paths while preserving the direct-neighbor predicate.
 
 The `raw/` files give the underlying frame times, digests and scores. Run `python3 repro/metrics.py` from this checkout to regenerate the main comparisons.
+
+## Rebased edge discovery and BVH8 leaf tests
+
+[Cross-PR findings and benchmark results](FINDINGS.md) cover the three independent submissions. The new two-arm ST-kNN comparison uses merged upstream `149dc33` and rebased PR #35 `07b8760`. The earlier cross-PR arms are retained for comparison. For the shipped candidate, use the files containing `rotate` in their names. The 64-replay confirmation uses the opposite arm order from the initial 40-replay screen. The confirmation is the primary timing result. The `rotate-repeat` files add an independently initialized copy of the baseline. Pristine harness rebuilds were smoke-tested on a third Apple GPU.
+
+```sh
+bash repro/build-probes.sh /tmp/fcd-edge-discovery
+cd /tmp/fcd-edge-discovery
+SCENE=Sleeve REPS=9 VARIANTS=base,stream ./bin/rotate/lab sleeve.json
+REPS=6 VARIANTS=base,stream ./bin/rotate/lab all-scenes.json
+MODE=time REPS=64 VARIANTS=stream,base ./bin/rotate/lab timing.json
+VARIANT=stream ./bin/rotate/score --json scoreboard.json
+```
+
+The exploratory BVH8 tests use pinned upstream Metal source and the frozen geometry, alternating-order timing and directed-multiset comparison harness from the world-space investigation. The `*-ee-counts.json` files are the earlier instrumented frame-12 traversal counts. The `*-leaf-*.json` files are the new trials.
+
+```sh
+bash repro/build-leaf.sh /tmp/fcd-leaf-rejections
+cd /tmp/fcd-leaf-rejections/leaf
+SHADERS=control,interval,lower STRIDES=1 OFFSETS=0,64 REPS=19 FRAMES=25 MODE=time ./lab times.json
+SHADERS=control,interval,lower STRIDES=1,2 OFFSETS=0,8,64 FRAMES=25 MODE=equal ./lab pairs.json
+```

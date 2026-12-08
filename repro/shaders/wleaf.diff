@@ -1,0 +1,61 @@
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -880,6 +880,14 @@
+     outHi = max(aHi, bHi);
+ }
+ 
++struct Bvh8LocalLeaf {
++    float4 origin;
++    Bvh8Node bounds;
++};
++inline uint bvh8LeafTail(constant Bvh8Params& u) {
++    uint total = bvh8NodeCount(u);
++    return 6u * total + 12u * (total - u.levelCount[0]);
++}
+ // 512 threads/tg: builds L0 (64 nodes) + L1 (8 nodes) + L2 (1 node) + packs pos4 in 1 single dispatch!
+ kernel void bvh8_refit_both_bottom(
+     constant Bvh8Params& faceU [[buffer(0)]],
+@@ -991,7 +999,8 @@
+         float3 uLo(100.0f), uHi(-100.0f);
+         if (n0 < u.levelCount[0]) {
+             uint node = u.levelOffset[0] + n0;
+-            bvh8PackNodeP(nodes[node], nullptr, sLo, sHi, lid * 8u, uLo, uHi);
++            device Bvh8WideChildren* leaves = wide + bvh8NodeCount(u) - u.levelCount[0];
++            bvh8PackNodeP(nodes[node], isFace ? nullptr : leaves + n0, sLo, sHi, lid * 8u, uLo, uHi);
+         }
+         l0Lo[lid] = uLo;
+         l0Hi[lid] = uHi;
+@@ -1333,6 +1342,16 @@
+         uint4 adj10 = vertAdj8[u1 * 2u], adj11 = vertAdj8[u1 * 2u + 1u];
+ 
+         while (hasNode) {
++            uint mask;
++            if (filterWide && curLvl == 0u) {
++                device const float4* tail = reinterpret_cast<device const float4*>(edgeNodes) + bvh8LeafTail(edgeU);
++                device const Bvh8WideChildren& n = reinterpret_cast<device const Bvh8WideChildren*>(tail)[curIdx];
++                float3 lo = wideQuery.lo, hi = wideQuery.hi;
++                bool4 h0 = (n.minX0 <= hi.x) & (n.maxX0 >= lo.x) & (n.minY0 <= hi.y) & (n.maxY0 >= lo.y) & (n.minZ0 <= hi.z) & (n.maxZ0 >= lo.z);
++                bool4 h1 = (n.minX1 <= hi.x) & (n.maxX1 >= lo.x) & (n.minY1 <= hi.y) & (n.maxY1 >= lo.y) & (n.minZ1 <= hi.z) & (n.maxZ1 >= lo.z);
++                uint4 bits = select(uint4(0),uint4(1,2,4,8),h0) | select(uint4(0),uint4(16,32,64,128),h1);
++                mask = bits.x | bits.y | bits.z | bits.w;
++            } else {
+             Bvh8Node nd = edgeNodes[edgeU.levelOffset[curLvl] + curIdx];
+             half4 gx0 = max(max(nd.minX0 - hiH.x, loH.x - nd.maxX0), half4(0.0h));
+             half4 gy0 = max(max(nd.minY0 - hiH.y, loH.y - nd.maxY0), half4(0.0h));
+@@ -1344,7 +1363,7 @@
+             half4 gz1 = max(max(nd.minZ1 - hiH.z, loH.z - nd.maxZ1), half4(0.0h));
+             half4 d21 = fma(gx1, gx1, fma(gy1, gy1, gz1 * gz1));
+ 
+-            uint mask = (uint(d20.x <= r2H)
++            mask = (uint(d20.x <= r2H)
+                       | (uint(d20.y <= r2H) << 1u)
+                       | (uint(d20.z <= r2H) << 2u)
+                       | (uint(d20.w <= r2H) << 3u)
+@@ -1353,6 +1372,7 @@
+                       | (uint(d21.z <= r2H) << 6u)
+                       | (uint(d21.w <= r2H) << 7u));
+ 
++            }
+             if (curLvl == 0u) {
+                 uint pBase = curIdx << 3u;
+                 if (firstCandidate > pBase) {

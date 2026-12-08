@@ -1,0 +1,34 @@
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -1250,6 +1250,7 @@
+                                     worstIdx = bvh8WorstIdx(topD2);
+                                     r2 = topD2[worstIdx];
+                                     r2H = half(r2 * 1.005f + 1.0e-6f);
++                                    if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
+                                 }
+                             } else {
+                                 topId[worstIdx] = fv.w;
+@@ -1257,6 +1258,7 @@
+                                 worstIdx = bvh8WorstIdx(topD2);
+                                 r2 = topD2[worstIdx];
+                                 r2H = half(r2 * 1.005f + 1.0e-6f);
++                                    if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
+                             }
+                         }
+                     }
+@@ -1383,6 +1385,7 @@
+                                     worstIdx = bvh8WorstIdx(topD2);
+                                     r2 = topD2[worstIdx];
+                                     r2H = half(r2 * 1.005f + 1.0e-6f);
++                                    if (filterWide) wideQuery = bvh8WideQuery(min(p0,p1), max(p0,p1), sqrt(r2));
+                                 }
+                             } else {
+                                 topId[worstIdx] = ov.z;
+@@ -1390,6 +1393,7 @@
+                                 worstIdx = bvh8WorstIdx(topD2);
+                                 r2 = topD2[worstIdx];
+                                 r2H = half(r2 * 1.005f + 1.0e-6f);
++                                    if (filterWide) wideQuery = bvh8WideQuery(min(p0,p1), max(p0,p1), sqrt(r2));
+                             }
+                         }
+                     }

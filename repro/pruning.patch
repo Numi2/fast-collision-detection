@@ -1,0 +1,195 @@
+diff --git a/Sources/FastCollision/FastCollisionEngine.swift b/Sources/FastCollision/FastCollisionEngine.swift
+index ac1d58c..218ccf3 100644
+--- a/Sources/FastCollision/FastCollisionEngine.swift
++++ b/Sources/FastCollision/FastCollisionEngine.swift
+@@ -209,6 +209,7 @@ public final class FastCollisionEngine {
+     private struct Bvh8Buffers {
+         let faceVerts: MTLBuffer
+         let edgeVerts: MTLBuffer
++        let edgeChildMaxIDs: MTLBuffer
+         let vertOrder: MTLBuffer
+         let faceNodes: MTLBuffer
+         let edgeNodes: MTLBuffer
+@@ -269,6 +270,21 @@ public final class FastCollisionEngine {
+ 
+             self.faceVerts    = FastCollisionEngine.makeBuf(device, faceVerts)
+             self.edgeVerts    = FastCollisionEngine.makeBuf(device, edgeVerts)
++            // Each internal node has eight children. A child's maximum original
++            // edge ID tells the query whether it can own a pair in that subtree.
++            var children = edgeOrder
++            var childMaxIDs = [UInt32]()
++            childMaxIDs.reserveCapacity(8 * Int(edgeCounts.dropFirst().reduce(0, +)))
++            for level in 1..<edgeLevels {
++                var maxima = [UInt32](repeating: 0, count: Int(edgeCounts[level - 1]))
++                for (slot, edgeID) in children.enumerated() {
++                    maxima[slot / 8] = max(maxima[slot / 8], edgeID)
++                }
++                childMaxIDs.append(contentsOf: maxima)
++                childMaxIDs.append(contentsOf: repeatElement(0, count: 8 * Int(edgeCounts[level]) - maxima.count))
++                children = maxima
++            }
++            edgeChildMaxIDs = FastCollisionEngine.makeBuf(device, childMaxIDs)
+             self.vertOrder    = FastCollisionEngine.makeBuf(device, vertOrder)
+             // Each node stores 96 bytes of FP16 child bounds. Internal nodes also have
+             // 192 bytes of FP32 child bounds in a contiguous array after the compact tree.
+@@ -568,6 +584,7 @@ public final class FastCollisionEngine {
+             enc.setBuffer(eePair0, offset: 0, index: 12)
+             enc.setBuffer(eePair1, offset: 0, index: 13)
+             enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
++            enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
+             enc.dispatchThreadgroups(MTLSize(width: Int(vtTgCount) + eeTgCount, height: 1, depth: 1),
+                                      threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
+ 
+@@ -643,6 +660,7 @@ public final class FastCollisionEngine {
+                 enc.setBuffer(eePair0, offset: 0, index: 12)
+                 enc.setBuffer(eePair1, offset: 0, index: 13)
+                 enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
++                enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
+                 enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
+                                          threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
+             }
+diff --git a/Sources/FastCollision/Resources/Bvh8.metal b/Sources/FastCollision/Resources/Bvh8.metal
+index c459745..bc4a341 100644
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -1143,10 +1143,10 @@ inline uint bvh8FilterChildren(uint mask, Bvh8WideQuery query, device const Bvh8
+ 
+ // The compact traversal visits its lowest hit first, then its remaining hits in
+ // descending order. Removing that first hit must not promote the next-lowest one.
+-template<bool filterWide>
++template<bool filtered>
+ inline uint bvh8TakeFirstChild(thread uint& mask, uint original) {
+     uint first = ctz(mask);
+-    if (filterWide && first != ctz(original)) {
++    if (filtered && first != ctz(original)) {
+         first = 31u - clz(mask);
+         mask ^= 1u << first;
+     } else {
+@@ -1172,6 +1172,7 @@ inline void bvh8QueryBoth(
+     device uint* eePair0,
+     device uint* eePair1,
+     device const uint4* vertAdj8,
++    device const uint4* edgeChildMaxIDs,
+     uint tgId,
+     uint lid,
+     uint tgSize
+@@ -1250,6 +1251,7 @@ inline void bvh8QueryBoth(
+                                     worstIdx = bvh8WorstIdx(topD2);
+                                     r2 = topD2[worstIdx];
+                                     r2H = half(r2 * 1.005f + 1.0e-6f);
++                                    if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
+                                 }
+                             } else {
+                                 topId[worstIdx] = fv.w;
+@@ -1257,6 +1259,7 @@ inline void bvh8QueryBoth(
+                                 worstIdx = bvh8WorstIdx(topD2);
+                                 r2 = topD2[worstIdx];
+                                 r2H = half(r2 * 1.005f + 1.0e-6f);
++                                if (filterWide) wideQuery = bvh8WideQuery(p, p, sqrt(r2));
+                             }
+                         }
+                     }
+@@ -1383,6 +1386,7 @@ inline void bvh8QueryBoth(
+                                     worstIdx = bvh8WorstIdx(topD2);
+                                     r2 = topD2[worstIdx];
+                                     r2H = half(r2 * 1.005f + 1.0e-6f);
++                                    if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
+                                 }
+                             } else {
+                                 topId[worstIdx] = ov.z;
+@@ -1390,6 +1394,7 @@ inline void bvh8QueryBoth(
+                                 worstIdx = bvh8WorstIdx(topD2);
+                                 r2 = topD2[worstIdx];
+                                 r2H = half(r2 * 1.005f + 1.0e-6f);
++                                if (filterWide) wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), sqrt(r2));
+                             }
+                         }
+                     }
+@@ -1410,9 +1415,16 @@ inline void bvh8QueryBoth(
+                 }
+                 uint original = mask;
+                 if (filterWide) mask = bvh8FilterChildren(mask, wideQuery, edgeNodes, edgeU, curLvl, curIdx);
++                // All edges in an ineligible child would fail the leaf's ownership test.
++                uint internal = edgeU.levelOffset[curLvl] + curIdx - edgeU.levelCount[0];
++                uint4 m0 = edgeChildMaxIDs[internal * 2u];
++                uint4 m1 = edgeChildMaxIDs[internal * 2u + 1u];
++                uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), m0 > origE)
++                           | select(uint4(0), uint4(16, 32, 64, 128), m1 > origE);
++                mask &= bits.x | bits.y | bits.z | bits.w;
+                 if (mask != 0u) {
+                     uint nextLvl = curLvl - 1u;
+-                    uint firstC = bvh8TakeFirstChild<filterWide>(mask, original);
++                    uint firstC = bvh8TakeFirstChild<true>(mask, original);
+                     if (mask != 0u) {
+                         uint cLvl = nextLvl << 24u;
+                         while (mask != 0u) {
+@@ -1465,6 +1477,7 @@ kernel void bvh8_query_both(
+     device uint* eePair0 [[buffer(12)]],
+     device uint* eePair1 [[buffer(13)]],
+     device const uint4* vertAdj8 [[buffer(14)]],
++    device const uint4* edgeChildMaxIDs [[buffer(15)]],
+     uint tgId [[threadgroup_position_in_grid]],
+     uint lid [[thread_index_in_threadgroup]],
+     uint tgSize [[threads_per_threadgroup]]
+@@ -1483,9 +1496,9 @@ kernel void bvh8_query_both(
+     // the packed bounds alone can admit whole subtrees of distant primitives.
+     if (simd_any(any(magnitude * 0x1p-10f >= faceU.queryRadius))) {
+         bvh8QueryBoth<true>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
+-                            faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, tgId, lid, tgSize);
++                            faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize);
+     } else {
+         bvh8QueryBoth<false>(faceU, edgeU, vtTgCount, pos4, vertOrder, faceVertsOrdered, edgeVertsOrdered,
+-                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, tgId, lid, tgSize);
++                             faceNodes, edgeNodes, pairCounts, vtPairV, vtPairF, eePair0, eePair1, vertAdj8, edgeChildMaxIDs, tgId, lid, tgSize);
+     }
+ }
+diff --git a/Tests/FastCollisionTests/EdgePruningTests.swift b/Tests/FastCollisionTests/EdgePruningTests.swift
+new file mode 100644
+index 0000000..c013a5b
+--- /dev/null
++++ b/Tests/FastCollisionTests/EdgePruningTests.swift
+@@ -0,0 +1,44 @@
++import FastCollision
++import Metal
++import XCTest
++
++final class EdgePruningTests: XCTestCase {
++    func testPruningEmptyChildrenPreservesTheFourthTiedEdge() throws {
++        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires Metal") }
++        let n = 17
++        var positions = [Float]()
++        var faces = [UInt32]()
++        for sheet in 0..<2 {
++            for z in 0..<n {
++                for x in 0..<n {
++                    positions += [(Float(x) / 16 - 0.5) * 0.07, Float(sheet) * 0.0045,
++                                  (Float(z) / 16 - 0.5) * 0.07]
++                }
++            }
++            for z in 0..<(n - 1) {
++                for x in 0..<(n - 1) {
++                    let a = UInt32(sheet * n * n + z * n + x)
++                    let c = a + UInt32(n)
++                    faces += [a, c, a + 1, a + 1, c, c + 1]
++                }
++            }
++        }
++        let mesh = CollisionMesh(restPositions: positions, faces: faces)
++        let config = CollisionConfig(backend: .bvh8, queryRadius: 0.0075, bvhStride: 1)
++        let result = try FastCollisionEngine(device: device, mesh: mesh, config: config).detect(positions: positions)
++
++        // The probe (350,366) can reach several tied edges on the upper sheet.
++        // Dropping the first child and promoting the next-lowest child swaps
++        // the last slot from edge (368,369) to (368,385).
++        func endpoints(_ edge: UInt32) -> [UInt32] {
++            let index = 2 * Int(edge)
++            return [mesh.edges[index], mesh.edges[index + 1]].sorted()
++        }
++        let partners = zip(result.ee0, result.ee1).compactMap { a, b in
++            endpoints(a) == [350, 366] ? endpoints(b) : nil
++        }
++        XCTAssertEqual(partners.count, 4)
++        XCTAssertTrue(partners.contains([368, 369]))
++        XCTAssertFalse(partners.contains([368, 385]))
++    }
++}

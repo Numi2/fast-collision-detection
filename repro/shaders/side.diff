@@ -1,0 +1,88 @@
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -835,9 +835,17 @@
+     return u.levelOffset[root] + u.levelCount[root];
+ }
+ 
++struct Bvh8LocalLeaf {
++    float4 origin;
++    Bvh8Node bounds;
++};
++inline uint bvh8LeafTail(constant Bvh8Params& u) {
++    uint total = bvh8NodeCount(u);
++    return 6u * total + 12u * (total - u.levelCount[0]);
++}
+ inline void bvh8PackNodeP(device Bvh8Node& dst, device Bvh8WideChildren* wide,
+                           threadgroup const packed_float3* lo, threadgroup const packed_float3* hi,
+-                          uint base, thread float3& outLo, thread float3& outHi) {
++                          uint base, thread float3& outLo, thread float3& outHi, device Bvh8LocalLeaf* local = nullptr) {
+     float3 lo0 = float3(lo[base + 0u]), hi0 = float3(hi[base + 0u]);
+     float3 lo1 = float3(lo[base + 1u]), hi1 = float3(hi[base + 1u]);
+     float3 lo2 = float3(lo[base + 2u]), hi2 = float3(hi[base + 2u]);
+@@ -860,6 +868,21 @@
+     children.maxZ0 = float4(hi0.z, hi1.z, hi2.z, hi3.z);
+     children.maxZ1 = float4(hi4.z, hi5.z, hi6.z, hi7.z);
+     if (wide) *wide = children;
++    if (local) {
++        local->origin = float4(lo0,0.0f);
++            local->bounds.minX0 = half4(children.minX0 - lo0.x);
++            local->bounds.minX1 = half4(children.minX1 - lo0.x);
++            local->bounds.minY0 = half4(children.minY0 - lo0.y);
++            local->bounds.minY1 = half4(children.minY1 - lo0.y);
++            local->bounds.minZ0 = half4(children.minZ0 - lo0.z);
++            local->bounds.minZ1 = half4(children.minZ1 - lo0.z);
++            local->bounds.maxX0 = half4(children.maxX0 - lo0.x);
++            local->bounds.maxX1 = half4(children.maxX1 - lo0.x);
++            local->bounds.maxY0 = half4(children.maxY0 - lo0.y);
++            local->bounds.maxY1 = half4(children.maxY1 - lo0.y);
++            local->bounds.maxZ0 = half4(children.maxZ0 - lo0.z);
++            local->bounds.maxZ1 = half4(children.maxZ1 - lo0.z);
++    }
+     dst.minX0 = bvh4RoundDownHalf4(children.minX0);
+     dst.minX1 = bvh4RoundDownHalf4(children.minX1);
+     dst.minY0 = bvh4RoundDownHalf4(children.minY0);
+@@ -991,7 +1014,8 @@
+         float3 uLo(100.0f), uHi(-100.0f);
+         if (n0 < u.levelCount[0]) {
+             uint node = u.levelOffset[0] + n0;
+-            bvh8PackNodeP(nodes[node], nullptr, sLo, sHi, lid * 8u, uLo, uHi);
++            device Bvh8LocalLeaf* leaves = reinterpret_cast<device Bvh8LocalLeaf*>(reinterpret_cast<device float4*>(nodes) + bvh8LeafTail(u));
++            bvh8PackNodeP(nodes[node], nullptr, sLo, sHi, lid * 8u, uLo, uHi, isFace ? nullptr : leaves + n0);
+         }
+         l0Lo[lid] = uLo;
+         l0Hi[lid] = uHi;
+@@ -1333,6 +1357,17 @@
+         uint4 adj10 = vertAdj8[u1 * 2u], adj11 = vertAdj8[u1 * 2u + 1u];
+ 
+         while (hasNode) {
++            uint mask;
++            if (filterWide && curLvl == 0u) {
++                device const float4* tail = reinterpret_cast<device const float4*>(edgeNodes) + bvh8LeafTail(edgeU);
++                device const Bvh8LocalLeaf& leaf = reinterpret_cast<device const Bvh8LocalLeaf*>(tail)[curIdx];
++                Bvh8Node n = leaf.bounds;
++                half3 lo = half3(wideQuery.lo - leaf.origin.xyz), hi = half3(wideQuery.hi - leaf.origin.xyz);
++                bool4 h0 = (n.minX0 <= hi.x) & (n.maxX0 >= lo.x) & (n.minY0 <= hi.y) & (n.maxY0 >= lo.y) & (n.minZ0 <= hi.z) & (n.maxZ0 >= lo.z);
++                bool4 h1 = (n.minX1 <= hi.x) & (n.maxX1 >= lo.x) & (n.minY1 <= hi.y) & (n.maxY1 >= lo.y) & (n.minZ1 <= hi.z) & (n.maxZ1 >= lo.z);
++                uint4 bits = select(uint4(0),uint4(1,2,4,8),h0) | select(uint4(0),uint4(16,32,64,128),h1);
++                mask = bits.x | bits.y | bits.z | bits.w;
++            } else {
+             Bvh8Node nd = edgeNodes[edgeU.levelOffset[curLvl] + curIdx];
+             half4 gx0 = max(max(nd.minX0 - hiH.x, loH.x - nd.maxX0), half4(0.0h));
+             half4 gy0 = max(max(nd.minY0 - hiH.y, loH.y - nd.maxY0), half4(0.0h));
+@@ -1344,7 +1379,7 @@
+             half4 gz1 = max(max(nd.minZ1 - hiH.z, loH.z - nd.maxZ1), half4(0.0h));
+             half4 d21 = fma(gx1, gx1, fma(gy1, gy1, gz1 * gz1));
+ 
+-            uint mask = (uint(d20.x <= r2H)
++            mask = (uint(d20.x <= r2H)
+                       | (uint(d20.y <= r2H) << 1u)
+                       | (uint(d20.z <= r2H) << 2u)
+                       | (uint(d20.w <= r2H) << 3u)
+@@ -1353,6 +1388,7 @@
+                       | (uint(d21.z <= r2H) << 6u)
+                       | (uint(d21.w <= r2H) << 7u));
+ 
++            }
+             if (curLvl == 0u) {
+                 uint pBase = curIdx << 3u;
+                 if (firstCandidate > pBase) {

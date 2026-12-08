@@ -1,0 +1,93 @@
+--- a/Sources/FastCollision/Resources/Bvh8.metal
++++ b/Sources/FastCollision/Resources/Bvh8.metal
+@@ -837,7 +837,7 @@
+ 
+ inline void bvh8PackNodeP(device Bvh8Node& dst, device Bvh8WideChildren* wide,
+                           threadgroup const packed_float3* lo, threadgroup const packed_float3* hi,
+-                          uint base, thread float3& outLo, thread float3& outHi) {
++                          uint base, thread float3& outLo, thread float3& outHi, float3 origin = float3(0.0f)) {
+     float3 lo0 = float3(lo[base + 0u]), hi0 = float3(hi[base + 0u]);
+     float3 lo1 = float3(lo[base + 1u]), hi1 = float3(hi[base + 1u]);
+     float3 lo2 = float3(lo[base + 2u]), hi2 = float3(hi[base + 2u]);
+@@ -860,18 +860,18 @@
+     children.maxZ0 = float4(hi0.z, hi1.z, hi2.z, hi3.z);
+     children.maxZ1 = float4(hi4.z, hi5.z, hi6.z, hi7.z);
+     if (wide) *wide = children;
+-    dst.minX0 = bvh4RoundDownHalf4(children.minX0);
+-    dst.minX1 = bvh4RoundDownHalf4(children.minX1);
+-    dst.minY0 = bvh4RoundDownHalf4(children.minY0);
+-    dst.minY1 = bvh4RoundDownHalf4(children.minY1);
+-    dst.minZ0 = bvh4RoundDownHalf4(children.minZ0);
+-    dst.minZ1 = bvh4RoundDownHalf4(children.minZ1);
+-    dst.maxX0 = bvh4RoundUpHalf4(children.maxX0);
+-    dst.maxX1 = bvh4RoundUpHalf4(children.maxX1);
+-    dst.maxY0 = bvh4RoundUpHalf4(children.maxY0);
+-    dst.maxY1 = bvh4RoundUpHalf4(children.maxY1);
+-    dst.maxZ0 = bvh4RoundUpHalf4(children.maxZ0);
+-    dst.maxZ1 = bvh4RoundUpHalf4(children.maxZ1);
++    dst.minX0 = bvh4RoundDownHalf4(children.minX0 - origin.x);
++    dst.minX1 = bvh4RoundDownHalf4(children.minX1 - origin.x);
++    dst.minY0 = bvh4RoundDownHalf4(children.minY0 - origin.y);
++    dst.minY1 = bvh4RoundDownHalf4(children.minY1 - origin.y);
++    dst.minZ0 = bvh4RoundDownHalf4(children.minZ0 - origin.z);
++    dst.minZ1 = bvh4RoundDownHalf4(children.minZ1 - origin.z);
++    dst.maxX0 = bvh4RoundUpHalf4(children.maxX0 - origin.x);
++    dst.maxX1 = bvh4RoundUpHalf4(children.maxX1 - origin.x);
++    dst.maxY0 = bvh4RoundUpHalf4(children.maxY0 - origin.y);
++    dst.maxY1 = bvh4RoundUpHalf4(children.maxY1 - origin.y);
++    dst.maxZ0 = bvh4RoundUpHalf4(children.maxZ0 - origin.z);
++    dst.maxZ1 = bvh4RoundUpHalf4(children.maxZ1 - origin.z);
+     float3 aLo = min(min(lo0, lo1), min(lo2, lo3));
+     float3 bLo = min(min(lo4, lo5), min(lo6, lo7));
+     float3 aHi = max(max(hi0, hi1), max(hi2, hi3));
+@@ -991,7 +991,12 @@
+         float3 uLo(100.0f), uHi(-100.0f);
+         if (n0 < u.levelCount[0]) {
+             uint node = u.levelOffset[0] + n0;
+-            bvh8PackNodeP(nodes[node], nullptr, sLo, sHi, lid * 8u, uLo, uHi);
++            float3 origin = isFace ? float3(0.0f) : float3(sLo[0]);
++            if (!isFace && lid == 0u) {
++                device float4* anchors = reinterpret_cast<device float4*>(wide + bvh8NodeCount(u) - u.levelCount[0]);
++                anchors[localTg] = float4(origin, 0.0f);
++            }
++            bvh8PackNodeP(nodes[node], nullptr, sLo, sHi, lid * 8u, uLo, uHi, origin);
+         }
+         l0Lo[lid] = uLo;
+         l0Hi[lid] = uHi;
+@@ -1323,6 +1328,8 @@
+         float r2 = edgeU.queryRadiusSq;
+         half r2H = half(r2 * 1.005f + 1.0e-6f);
+ 
++        device const Bvh8WideChildren* wideNodes = reinterpret_cast<device const Bvh8WideChildren*>(edgeNodes + bvh8NodeCount(edgeU));
++        device const float4* anchors = reinterpret_cast<device const float4*>(wideNodes + bvh8NodeCount(edgeU) - edgeU.levelCount[0]);
+         Bvh8WideQuery wideQuery = bvh8WideQuery(min(p0, p1), max(p0, p1), edgeU.queryRadius);
+         uint curLvl = edgeU.numLevels - 1u;
+         uint curIdx = 0u;
+@@ -1333,15 +1340,21 @@
+         uint4 adj10 = vertAdj8[u1 * 2u], adj11 = vertAdj8[u1 * 2u + 1u];
+ 
+         while (hasNode) {
++            half3 lo = loH, hi = hiH;
++            if (curLvl == 0u) {
++                float3 origin = anchors[curIdx >> 6u].xyz;
++                lo = bvh4RoundDownHalf3(min(p0,p1) - origin);
++                hi = bvh4RoundUpHalf3(max(p0,p1) - origin);
++            }
+             Bvh8Node nd = edgeNodes[edgeU.levelOffset[curLvl] + curIdx];
+-            half4 gx0 = max(max(nd.minX0 - hiH.x, loH.x - nd.maxX0), half4(0.0h));
+-            half4 gy0 = max(max(nd.minY0 - hiH.y, loH.y - nd.maxY0), half4(0.0h));
+-            half4 gz0 = max(max(nd.minZ0 - hiH.z, loH.z - nd.maxZ0), half4(0.0h));
++            half4 gx0 = max(max(nd.minX0 - hi.x, lo.x - nd.maxX0), half4(0.0h));
++            half4 gy0 = max(max(nd.minY0 - hi.y, lo.y - nd.maxY0), half4(0.0h));
++            half4 gz0 = max(max(nd.minZ0 - hi.z, lo.z - nd.maxZ0), half4(0.0h));
+             half4 d20 = fma(gx0, gx0, fma(gy0, gy0, gz0 * gz0));
+ 
+-            half4 gx1 = max(max(nd.minX1 - hiH.x, loH.x - nd.maxX1), half4(0.0h));
+-            half4 gy1 = max(max(nd.minY1 - hiH.y, loH.y - nd.maxY1), half4(0.0h));
+-            half4 gz1 = max(max(nd.minZ1 - hiH.z, loH.z - nd.maxZ1), half4(0.0h));
++            half4 gx1 = max(max(nd.minX1 - hi.x, lo.x - nd.maxX1), half4(0.0h));
++            half4 gy1 = max(max(nd.minY1 - hi.y, lo.y - nd.maxY1), half4(0.0h));
++            half4 gz1 = max(max(nd.minZ1 - hi.z, lo.z - nd.maxZ1), half4(0.0h));
+             half4 d21 = fma(gx1, gx1, fma(gy1, gy1, gz1 * gz1));
+ 
+             uint mask = (uint(d20.x <= r2H)

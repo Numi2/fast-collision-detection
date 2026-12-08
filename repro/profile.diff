@@ -1,0 +1,488 @@
+--- a/Sources/FastCollision/CollisionPipelines.swift
++++ b/Sources/FastCollision/CollisionPipelines.swift
+@@ -12,7 +12,7 @@
+     private static let creationLock = NSLock()
+ 
+     static func load(device: MTLDevice, topK: Int, swept: Bool) throws -> CollisionPipelines {
+-        let key = "\(ObjectIdentifier(device))-\(topK)-\(swept)" as NSString
++        let key = (ProcessInfo.processInfo.environment["SHADER"] ?? "base") + "\(ObjectIdentifier(device))-\(topK)-\(swept)" as NSString
+         if let existing = cache.object(forKey: key) { return existing }
+         // Several detectors can start together before the first compilation finishes.
+         creationLock.lock()
+@@ -42,29 +42,11 @@
+     let psoGridQueryBoth: MTLComputePipelineState
+ 
+     private init(device: MTLDevice, topK: Int, swept: Bool) throws {
+-        // Load bundled Metal shaders
+-        guard let stUrl = Bundle.module.url(forResource: "StKnn", withExtension: "metal"),
+-              let bvhUrl = Bundle.module.url(forResource: "Bvh8", withExtension: "metal"),
+-              let gridUrl = Bundle.module.url(forResource: "GridHash", withExtension: "metal") else {
+-            throw NSError(domain: "FastCollision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing bundled Metal shaders"])
+-        }
+-        let stSrc = try String(contentsOf: stUrl, encoding: .utf8)
+-        let bvhSrc = try String(contentsOf: bvhUrl, encoding: .utf8)
+-        let gridSrc = try String(contentsOf: gridUrl, encoding: .utf8)
+-
+-        let opts = MTLCompileOptions()
+-        opts.languageVersion = .version3_0
+-        if #available(macOS 15.0, *) { opts.mathMode = .fast } else { opts.fastMathEnabled = true }
+-
+-        let stLib = try device.makeLibrary(source: stSrc, options: opts)
+-        let bvhOpts = opts.copy() as! MTLCompileOptions
+-        bvhOpts.preprocessorMacros = [
+-            "BVH8_TOP_K": NSNumber(value: topK),
+-            "BVH8_SWEPT": NSNumber(value: swept ? 1 : 0)
+-        ]
+-        let bvhLib = try device.makeLibrary(source: bvhSrc, options: bvhOpts)
+-        let gridLib = try device.makeLibrary(source: gridSrc, options: opts)
+-
++        let dir = URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent()
++        let tag = ProcessInfo.processInfo.environment["SHADER"] ?? "base"
++        let stLib = try device.makeLibrary(URL:dir.appendingPathComponent("st.metallib"))
++        let gridLib = try device.makeLibrary(URL:dir.appendingPathComponent("grid.metallib"))
++        let bvhLib = try device.makeLibrary(URL:dir.appendingPathComponent("\(tag)-\(topK)-\(swept ? 1 : 0).metallib"))
+         psoStCflCheck   = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_cfl_check")!)
+         psoStCflPrepare = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_cfl_prepare")!)
+         psoStClear      = try device.makeComputePipelineState(function: stLib.makeFunction(name: "st_clear_hash")!)
+--- a/Sources/FastCollision/FastCollisionEngine.swift
++++ b/Sources/FastCollision/FastCollisionEngine.swift
+@@ -208,6 +208,7 @@
+     private struct Bvh8Buffers {
+         let faceVerts: MTLBuffer
+         let edgeVerts: MTLBuffer
++        let edgeMaxima: MTLBuffer
+         let vertOrder: MTLBuffer
+         let faceNodes: MTLBuffer
+         let edgeNodes: MTLBuffer
+@@ -268,14 +269,32 @@
+ 
+             self.faceVerts    = FastCollisionEngine.makeBuf(device, faceVerts)
+             self.edgeVerts    = FastCollisionEngine.makeBuf(device, edgeVerts)
++            // One maximum original edge ID for each child of an internal node.
++            var childIDs = edgeOrder
++            var maxima = [UInt32]()
++            for level in 0..<edgeLevels {
++                let parents = (childIDs.count + 7) / 8
++                var next = [UInt32](repeating: 0, count: parents)
++                for i in childIDs.indices { next[i / 8] = max(next[i / 8], childIDs[i]) }
++                if level > 0 {
++                    maxima.append(contentsOf: childIDs)
++                    maxima.append(contentsOf: repeatElement(0, count: parents * 8 - childIDs.count))
++                }
++                childIDs = next
++            }
++            edgeMaxima = FastCollisionEngine.makeBuf(device, maxima.isEmpty ? [0] : maxima)
+             self.vertOrder    = FastCollisionEngine.makeBuf(device, vertOrder)
+             // Each node stores 96 bytes of FP16 child bounds. Internal nodes also have
+             // 192 bytes of FP32 child bounds in a contiguous array after the compact tree.
+             func nodeBuffer(_ total: Int, leafCount: UInt32) -> MTLBuffer {
+                 FastCollisionEngine.makeZeroBuf(device, total * 96 + (total - Int(leafCount)) * 192)
+             }
+-            faceNodes    = nodeBuffer(Int(faceCounts.reduce(0, +)), leafCount: faceCounts[0])
+-            edgeNodes    = nodeBuffer(Int(edgeCounts.reduce(0, +)), leafCount: edgeCounts[0])
++            let shader = (ProcessInfo.processInfo.environment["SHADER"] ?? "base").components(separatedBy:"-")[0]
++            let fExtra = shader == "wboth" ? Int(faceCounts[0]) * 192 : 0
++            let stride = ["wboth","wleaf","exactleaf","exactid"].contains(shader) ? 192 : ["side","leafsq","localid"].contains(shader) ? 112 : ["local","block","tile"].contains(shader) ? 16 : 0
++            let et = Int(edgeCounts.reduce(0,+)), ft = Int(faceCounts.reduce(0,+))
++            faceNodes = FastCollisionEngine.makeZeroBuf(device, ft*96 + Int(faceCounts.dropFirst().reduce(0,+))*192 + fExtra)
++            edgeNodes = FastCollisionEngine.makeZeroBuf(device, et*96 + Int(edgeCounts.dropFirst().reduce(0,+))*192 + Int(edgeCounts[0])*stride + 16)
+             pos4A        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
+             pos4B        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
+             predPos4     = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
+@@ -567,6 +586,7 @@
+             enc.setBuffer(eePair0, offset: 0, index: 12)
+             enc.setBuffer(eePair1, offset: 0, index: 13)
+             enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
++            enc.setBuffer(bvh.edgeMaxima, offset: 0, index: 15)
+             enc.dispatchThreadgroups(MTLSize(width: Int(vtTgCount) + eeTgCount, height: 1, depth: 1),
+                                      threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
+ 
+@@ -642,6 +662,7 @@
+                 enc.setBuffer(eePair0, offset: 0, index: 12)
+                 enc.setBuffer(eePair1, offset: 0, index: 13)
+                 enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
++                enc.setBuffer(bvh.edgeMaxima, offset: 0, index: 15)
+                 enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
+                                          threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
+             }
+@@ -952,6 +973,138 @@
+         return (vtCnt, eeCnt, gpuMs)
+     }
+ 
++    public func stageStep(_ pos: [Float], stride: Int, sampleBuffer: MTLCounterSampleBuffer, telemetry: MTLBuffer?, flip: Bool) throws -> [Double] {
++        let v = mesh.vertexCount, e = mesh.edgeCount, f = mesh.faceCount
++        let doBvh = Int(stepCounter) % stride == 0
++        stepCounter &+= 1
++        guard doBvh else { return [Double](repeating:0,count:5) }
++        pos.withUnsafeBytes { bufStandalonePos.contents().copyMemory(from: $0.baseAddress!, byteCount: v*12) }
++        let bufPos=bufStandalonePos, counters=bufStandaloneCounters
++        let vtPairV=bufStandaloneVtV, vtPairF=bufStandaloneVtF, eePair0=bufStandaloneEe0, eePair1=bufStandaloneEe1
++        let bvh = bvh8Buffers
++        let curPos4=bvh.pos4A, prevPos4=bvh.pos4B
++        bvh8FaceU.predictScale=0; bvh8EdgeU.predictScale=0
++        let qR=config.queryRadius
++        bvh8FaceU.queryRadius=qR; bvh8FaceU.queryRadiusSq=qR*qR; bvh8FaceU.maxPairs=UInt32(maxVtPairs)
++        bvh8EdgeU.queryRadius=qR; bvh8EdgeU.queryRadiusSq=qR*qR; bvh8EdgeU.maxPairs=UInt32(maxEePairs)
++        let cmd = queue.makeCommandBuffer()!
++        func begin(_ stage: Int) -> MTLComputeCommandEncoder {
++            let pass = MTLComputePassDescriptor()
++            pass.dispatchType = .concurrent
++            let sa=pass.sampleBufferAttachments[0]!
++            sa.sampleBuffer=sampleBuffer; sa.startOfEncoderSampleIndex=2*stage; sa.endOfEncoderSampleIndex=2*stage+1
++            return cmd.makeComputeCommandEncoder(descriptor:pass)!
++        }
++        do { let enc=begin(0)
++            let fTg = (f + 511) / 512
++            let eTg = (e + 511) / 512
++            let vTg = (v + 511) / 512
++            enc.setComputePipelineState(pipelines.psoBvh8RefitBothBottom)
++            enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
++            enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
++            enc.setBuffer(bufPos, offset: 0, index: 2)
++            enc.setBuffer(bvh.faceVerts, offset: 0, index: 3)
++            enc.setBuffer(bvh.edgeVerts, offset: 0, index: 4)
++            enc.setBuffer(bvh.faceNodes, offset: 0, index: 5)
++            enc.setBuffer(bvh.edgeNodes, offset: 0, index: 6)
++            enc.setBuffer(bvh.faceScratchA, offset: 0, index: 7)
++            enc.setBuffer(bvh.edgeScratchA, offset: 0, index: 8)
++            enc.setBuffer(curPos4, offset: 0, index: 9)
++            enc.setBuffer(counters, offset: 0, index: 10)
++            enc.setBuffer(prevPos4, offset: 0, index: 11)
++            enc.setBuffer(bvh.predPos4, offset: 0, index: 12)
++            enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 13)
++            enc.dispatchThreadgroups(MTLSize(width: fTg + eTg + vTg, height: 1, depth: 1),
++                                     threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
++
++
++            var upperPasses = [(useAAsInput: Bool, params: Bvh8UpperParams, tgCount: Int)]()
++
++            enc.endEncoding()
++        }
++        do { let enc=begin(1)
++            var startLvl: UInt32 = 3
++            var useAAsInput = true
++            while startLvl < bvh8FaceU.numLevels || startLvl < bvh8EdgeU.numLevels {
++                let fIn = (startLvl < bvh8FaceU.numLevels) ? bvh8FaceLevelCounts[Int(startLvl - 1)] : 0
++                let eIn = (startLvl < bvh8EdgeU.numLevels) ? bvh8EdgeLevelCounts[Int(startLvl - 1)] : 0
++                let fUpTg = (fIn > 0) ? ((Int(fIn) + 511) / 512) : 0
++                let eUpTg = (eIn > 0) ? ((Int(eIn) + 511) / 512) : 0
++                var up = Bvh8UpperParams(startLevel: startLvl, faceInCount: fIn, edgeInCount: eIn, faceTgCount: UInt32(fUpTg))
++                enc.setComputePipelineState(pipelines.psoBvh8RefitBothUpper)
++                enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
++                enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
++                enc.setBytes(&up, length: MemoryLayout<Bvh8UpperParams>.stride, index: 2)
++                enc.setBuffer(useAAsInput ? bvh.faceScratchA : bvh.faceScratchB, offset: 0, index: 3)
++                enc.setBuffer(useAAsInput ? bvh.edgeScratchA : bvh.edgeScratchB, offset: 0, index: 4)
++                enc.setBuffer(bvh.faceNodes, offset: 0, index: 5)
++                enc.setBuffer(bvh.edgeNodes, offset: 0, index: 6)
++                enc.setBuffer(useAAsInput ? bvh.faceScratchB : bvh.faceScratchA, offset: 0, index: 7)
++                enc.setBuffer(useAAsInput ? bvh.edgeScratchB : bvh.edgeScratchA, offset: 0, index: 8)
++                enc.dispatchThreadgroups(MTLSize(width: fUpTg + eUpTg, height: 1, depth: 1),
++                                         threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
++                enc.memoryBarrier(scope: .buffers)
++                startLvl += 3
++                useAAsInput.toggle()
++            }
++
++            enc.endEncoding()
++        }
++        for stage in (flip ? [3,2] : [2,3]) {
++            let enc=begin(stage)
++            let n=stage == 2 ? (v+127)/128 : (e+127)/128
++            var vtTgCount=UInt32(stage == 2 ? n : 0)
++            enc.setComputePipelineState(pipelines.psoBvh8QueryBoth)
++            enc.setBytes(&bvh8FaceU, length: MemoryLayout<Bvh8Params>.stride, index: 0)
++            enc.setBytes(&bvh8EdgeU, length: MemoryLayout<Bvh8Params>.stride, index: 1)
++            enc.setBytes(&vtTgCount, length: 4, index: 2)
++            enc.setBuffer(curPos4, offset: 0, index: 3)
++            enc.setBuffer(bvh.vertOrder, offset: 0, index: 4)
++            enc.setBuffer(bvh.faceVerts, offset: 0, index: 5)
++            enc.setBuffer(bvh.edgeVerts, offset: 0, index: 6)
++            enc.setBuffer(bvh.faceNodes, offset: 0, index: 7)
++            enc.setBuffer(bvh.edgeNodes, offset: 0, index: 8)
++            enc.setBuffer(counters, offset: 0, index: 9)
++            enc.setBuffer(vtPairV, offset: 0, index: 10)
++            enc.setBuffer(vtPairF, offset: 0, index: 11)
++            enc.setBuffer(eePair0, offset: 0, index: 12)
++            enc.setBuffer(eePair1, offset: 0, index: 13)
++            enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
++            enc.setBuffer(bvh.edgeMaxima, offset: 0, index: 15)
++
++
++            enc.dispatchThreadgroups(MTLSize(width:n,height:1,depth:1), threadsPerThreadgroup:MTLSize(width:128,height:1,depth:1))
++            enc.endEncoding()
++        }
++        cmd.commit(); cmd.waitUntilCompleted()
++        if let err=cmd.error { throw err }
++        let data=try sampleBuffer.resolveCounterRange(0..<8)!
++        let stamps=data.withUnsafeBytes{Array($0.bindMemory(to:UInt64.self))}
++        let spans = (0..<4).map{ i -> Double in
++            let start=stamps[2*i], end=stamps[2*i+1]
++            precondition(start != 0 && end != UInt64.max && end >= start, "invalid counter sample")
++            return Double(end-start)
++        }
++        return spans + [(cmd.gpuEndTime-cmd.gpuStartTime)*1000]
++    }
++
++    public func traversalCounts() -> [UInt32] {
++        Array(UnsafeBufferPointer(start:bufStandaloneCounters.contents().assumingMemoryBound(to:UInt32.self),count:8))
++    }
++    public func rawPairCounts() -> [Int] {
++        let c=bufStandaloneCounters.contents().assumingMemoryBound(to:UInt32.self)
++        return [Int(c[0]),Int(c[1]),maxVtPairs,maxEePairs]
++    }
++
++    public func orderedPairs() -> [[UInt64]] {
++        let c=bufStandaloneCounters.contents().assumingMemoryBound(to:UInt32.self)
++        func pairs(_ a:MTLBuffer,_ b:MTLBuffer,_ n:Int)->[UInt64] {
++            let x=a.contents().assumingMemoryBound(to:UInt32.self), y=b.contents().assumingMemoryBound(to:UInt32.self)
++            return (0..<n).map{UInt64(x[$0])<<32 | UInt64(y[$0])}.sorted()
++        }
++        return [pairs(bufStandaloneVtV,bufStandaloneVtF,min(Int(c[0]),maxVtPairs)),pairs(bufStandaloneEe0,bufStandaloneEe1,min(Int(c[1]),maxEePairs))]
++    }
++
+     public func detect(positions: [Float], queryRadius: Float? = nil) -> CollisionResult {
+         let qR = queryRadius ?? config.queryRadius
+         let res = positions.withUnsafeBufferPointer { positions in
+--- a/Sources/fcd-bench/main.swift
++++ b/Sources/fcd-bench/main.swift
+@@ -556,197 +556,46 @@
+ print("# FastCollision Benchmark Scoreboard (`\(device.name)`)")
+ print("Independent frozen CPU spatial-hash oracle | Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n")
+ 
+-let scenarios = makeScenarios()
+-let algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int)] = [
+-    ("bvh8 (exact, s=1)",  .bvh8,     2, 1),
+-    ("bvh8 (amort, s=2)",  .bvh8,     2, 2),
+-    ("st-knn (hash s=2)",  .stKnn,    2, 1),
+-    ("st-knn (hash s=1)",  .stKnn,    1, 1),
+-    ("grid-hash (exact)",  .gridHash, 1, 1),
+-]
+-var totals = algoSpecs.map { AlgoScore(label: $0.label) }
+-var jsonScenes = [[String: Any]]()
+-
+-for sc in scenarios {
+-    let mesh = CollisionMesh(restPositions: sc.restPos, faces: sc.faces)
+-    let frames = (0..<sc.steps).map { sc.makeFrame($0) }
+-
+-    var oracles = [Int: ExactOracleResult]()
+-    for es in sc.evalSteps {
+-        oracles[es] = ExactCpuOracle.evaluate(mesh: mesh, pos: frames[es], queryRadius: sc.queryRadius, topK: 4)
+-    }
+-
+-    print("### \(sc.name) (`\(mesh.vertexCount)V`, `\(mesh.faceCount)F`, `\(mesh.edgeCount)E`, `qR=\(sc.queryRadius)`)")
+-    print("| Backend | GPU ms/step | VT crit (<0.5r) | EE crit (<0.5r) | VT Top-4 | EE Top-4 | Bloat | Invalid |")
+-    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+-
+-    var sceneRows = [[String: Any]]()
+-
+-    for (aIdx, spec) in algoSpecs.enumerated() {
+-        let cfg = CollisionConfig(
+-            backend: spec.backend,
+-            queryRadius: sc.queryRadius,
+-            hashStride: spec.hashStride,
+-            bvhStride: spec.bvhStride
+-        )
+-        let eng = try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
+-
+-        // Median-of-3 runs for stable GPU timing (quality measured on run 0)
+-        var runAvgMs = [Double]()
+-        var vtCritSum = 0.0, eeCritSum = 0.0, vtRecSum = 0.0, eeRecSum = 0.0, bloatSum = 0.0
+-        var evalN = 0
+-        var invalidCnt = 0
+-
+-        for runIdx in 0..<3 {
+-            eng.reset()
+-            var msSum = 0.0, msCount = 0
+-            var recentVt = [Set<UInt64>]()
+-            var recentEe = [Set<UInt64>]()
+-
+-            for s in 0..<sc.steps {
+-                let r = eng.detect(positions: frames[s], queryRadius: sc.queryRadius)
+-                if s >= 5 {
+-                    msSum += r.gpuMs
+-                    msCount += 1
++
++let env = ProcessInfo.processInfo.environment
++let tags=(env["SHADERS"] ?? "base,owners").components(separatedBy:",")
++let reps=Int(env["REPS"] ?? "9")!
++let set=device.counterSets!.first{$0.name==MTLCommonCounterSet.timestamp.rawValue}!
++let d=MTLCounterSampleBufferDescriptor();d.counterSet=set;d.sampleCount=8;d.storageMode = .shared
++let samples=try device.makeCounterSampleBuffer(descriptor:d)
++var info=mach_timebase_info_data_t();mach_timebase_info(&info)
++let calA=device.sampleTimestamps()
++var rows=[[String:Any]]()
++for sc in makeScenarios() where sc.name.hasPrefix("32K") {
++    let mesh=CollisionMesh(restPositions:sc.restPos,faces:sc.faces)
++    for shift in [Float(0),64] {
++        let frames=(0..<25).map {i in sc.makeFrame(i).map{$0+shift}}
++        let counts=env["COUNTS"]=="1"
++        let engines=try tags.map {t -> FastCollisionEngine in
++            setenv("SHADER",counts ? t+"-count" : t,1)
++            return try FastCollisionEngine(device:device,mesh:mesh,config:CollisionConfig(backend:.bvh8,queryRadius:sc.queryRadius,bvhStride:1))
++        }
++        if counts {
++            for (j,e) in engines.enumerated(){
++                _=frames[12].withUnsafeBufferPointer{e.detectRaw(positionsPtr:$0.baseAddress!,queryRadius:sc.queryRadius,outVtV:nil,outVtF:nil,outEe0:nil,outEe1:nil)}
++                rows.append(["scene":sc.name,"shift":shift,"tag":tags[j],"step":12,"counts":e.traversalCounts()])
++            }
++        } else {
++            for rep in -1..<reps {
++                for e in engines {e.reset()}
++                var all = Array(repeating:[Double](repeating:0,count:5),count:tags.count)
++                for (i,f) in frames.enumerated() {
++                    for k in engines.indices {
++                        let j=(k+i+rep+tags.count)%tags.count
++                        let t=try engines[j].stageStep(f,stride:1,sampleBuffer:samples,telemetry:nil,flip:(i+rep)%2==0)
++                        if i>=5 {for x in t.indices{all[j][x]+=t[x]/20.0}}
++                    }
+                 }
+-                if runIdx > 0 { continue }
+-
+-                var vtSet = Set<UInt64>()
+-                vtSet.reserveCapacity(r.vtV.count)
+-                for k in 0..<r.vtV.count {
+-                    let v = r.vtV[k], f = r.vtF[k]
+-                    if Int(v) >= mesh.vertexCount || Int(f) >= mesh.faceCount {
+-                        invalidCnt += 1; continue
+-                    }
+-                    let f0 = mesh.faces[Int(f) * 3], f1 = mesh.faces[Int(f) * 3 + 1], f2 = mesh.faces[Int(f) * 3 + 2]
+-                    if v == f0 || v == f1 || v == f2 { invalidCnt += 1; continue }
+-                    vtSet.insert(ExactCpuOracle.packKey(v, f))
+-                }
+-
+-                var eeSet = Set<UInt64>()
+-                eeSet.reserveCapacity(r.ee0.count)
+-                for k in 0..<r.ee0.count {
+-                    let a = r.ee0[k], b = r.ee1[k]
+-                    if Int(a) >= mesh.edgeCount || Int(b) >= mesh.edgeCount || a == b {
+-                        invalidCnt += 1; continue
+-                    }
+-                    let lo = min(a, b), hi = max(a, b)
+-                    let u0 = mesh.edges[Int(lo) * 2], u1 = mesh.edges[Int(lo) * 2 + 1]
+-                    let v0 = mesh.edges[Int(hi) * 2], v1 = mesh.edges[Int(hi) * 2 + 1]
+-                    if u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1 { invalidCnt += 1; continue }
+-                    eeSet.insert(ExactCpuOracle.packKey(lo, hi))
+-                }
+-
+-                recentVt.append(vtSet)
+-                if recentVt.count > 3 { recentVt.removeFirst() }
+-                recentEe.append(eeSet)
+-                if recentEe.count > 3 { recentEe.removeFirst() }
+-
+-                if let orc = oracles[s] {
+-                    // Fraction of oracle Top-K slots matched within the window. A tie group's slots can be
+-                    // filled by any of its members, so the oracle's order among exactly tied targets does
+-                    // not decide the score.
+-                    func recall(_ groups: [TieGroup], _ window: [Set<UInt64>]) -> Double {
+-                        var slots = 0, hit = 0
+-                        for g in groups {
+-                            slots += g.slots
+-                            var found = 0
+-                            for key in g.members where found < g.slots {
+-                                if window.contains(where: { $0.contains(key) }) { found += 1 }
+-                            }
+-                            hit += found
+-                        }
+-                        return slots == 0 ? 1.0 : Double(hit) / Double(slots)
+-                    }
+-                    vtCritSum += recall(orc.vtCritGroups, recentVt)
+-                    eeCritSum += recall(orc.eeCritGroups, recentEe)
+-                    vtRecSum  += recall(orc.vtTopKGroups, recentVt)
+-                    eeRecSum  += recall(orc.eeTopKGroups, recentEe)
+-                    let denom = max(1, orc.vtAllCount + orc.eeAllCount)
+-                    bloatSum += Double(r.vtV.count + r.ee0.count) / Double(denom)
+-                    evalN += 1
+-                }
+-            }
+-            runAvgMs.append(msSum / Double(max(1, msCount)))
+-        }
+-
+-        runAvgMs.sort()
+-        let medianMs = runAvgMs[1]
+-        let vtCrit = 100.0 * vtCritSum / Double(max(1, evalN))
+-        let eeCrit = 100.0 * eeCritSum / Double(max(1, evalN))
+-        let vtRec  = 100.0 * vtRecSum  / Double(max(1, evalN))
+-        let eeRec  = 100.0 * eeRecSum  / Double(max(1, evalN))
+-        let bloat  = bloatSum / Double(max(1, evalN))
+-
+-        print(String(format: "| %-18s | %6.3f | %5.1f%% | %5.1f%% | %5.1f%% | %5.1f%% | %4.2fx | %d |",
+-                     (spec.label as NSString).utf8String!, medianMs, vtCrit, eeCrit, vtRec, eeRec, bloat, invalidCnt))
+-
+-        sceneRows.append([
+-            "backend": spec.label,
+-            "gpu_ms": medianMs,
+-            "vt_crit": vtCrit,
+-            "ee_crit": eeCrit,
+-            "vt_top4": vtRec,
+-            "ee_top4": eeRec,
+-            "bloat": bloat,
+-            "invalid": invalidCnt,
+-        ])
+-
+-        totals[aIdx].totalMs += medianMs
+-        totals[aIdx].vtCritSum += vtCrit
+-        totals[aIdx].eeCritSum += eeCrit
+-        totals[aIdx].vtRecSum += vtRec
+-        totals[aIdx].eeRecSum += eeRec
+-        totals[aIdx].bloatSum += bloat
+-        totals[aIdx].invalidCount += invalidCnt
+-        totals[aIdx].sceneCount += 1
+-    }
+-    jsonScenes.append(["name": sc.name, "results": sceneRows])
+-    print("")
+-}
+-
+-print("### Overall PR Summary (Copy-Paste into Your PR)")
+-print("| Backend | Sum GPU ms (\(scenarios.count) scenes) | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |")
+-print("|---|---:|---:|---:|---:|---:|---:|---|")
+-
+-var anyFail = false
+-var jsonSummary = [[String: Any]]()
+-for t in totals {
+-    let n = Double(max(1, t.sceneCount))
+-    let vtC = t.vtCritSum / n, eeC = t.eeCritSum / n
+-    let vtR = t.vtRecSum / n, eeR = t.eeRecSum / n
+-    let bl  = t.bloatSum / n
+-    let isFail = (t.invalidCount > 0 || bl > 2.5 || vtC < 50.0 || eeC < 20.0)
+-    let isPass = (!isFail && vtC >= 90.0 && eeC >= 80.0)
+-    if isFail { anyFail = true }
+-    let statusStr = isFail ? "FAIL" : (isPass ? "PASS" : "WARN")
+-    print(String(format: "| %-18s | **%6.3f ms** | %5.1f%% | %5.1f%% | %5.1f%% | %5.1f%% | %4.2fx | %s |",
+-                 (t.label as NSString).utf8String!, t.totalMs, vtC, eeC, vtR, eeR, bl, (statusStr as NSString).utf8String!))
+-    jsonSummary.append([
+-        "backend": t.label,
+-        "sum_gpu_ms": t.totalMs,
+-        "avg_vt_crit": vtC,
+-        "avg_ee_crit": eeC,
+-        "avg_vt_top4": vtR,
+-        "avg_ee_top4": eeR,
+-        "avg_bloat": bl,
+-        "invalid": t.invalidCount,
+-        "status": statusStr,
+-    ])
+-}
+-
+-if let path = jsonOutPath {
+-    let payload: [String: Any] = [
+-        "device": device.name,
+-        "scenes": jsonScenes,
+-        "summary": jsonSummary,
+-    ]
+-    if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
+-        try? data.write(to: URL(fileURLWithPath: path))
+-    }
+-}
+-
+-if anyFail {
+-    fputs("\nERROR: One or more backends returned FAIL.\n", stderr)
+-    exit(1)
+-}
++                if rep>=0 {for j in engines.indices { rows.append(["scene":sc.name,"shift":shift,"tag":tags[j],"rep":rep,"times":all[j]])}}
++            }
++        }
++    }
++}
++let calB=device.sampleTimestamps()
++let tickMS=Double(calB.cpu-calA.cpu)/Double(calB.gpu-calA.gpu)*Double(info.numer)/Double(info.denom)*1e-6
++try JSONSerialization.data(withJSONObject:["device":device.name,"rows":rows,"tickMS":tickMS,"timingFields":["bottomTicks","upperTicks","vtTicks","eeTicks","splitGPUms"],"countFields":["vtPairs","eePairs","vtNodes","vtLeaves","vtDistances","eeNodes","eeLeaves","eeDistances"]],options:.sortedKeys).write(to:URL(fileURLWithPath:CommandLine.arguments.last!))

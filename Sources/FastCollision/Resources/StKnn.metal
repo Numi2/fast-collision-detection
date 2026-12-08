@@ -524,9 +524,30 @@ kernel void st_prop_vt(
     }
 }
 
+// The six-link propagation stencil is complete on ordinary-valence meshes.
+// Specialize the EE search at engine creation when a seventh direct neighbor exists.
+#ifndef ST_EXTENDED_EDGE_RINGS
+#define ST_EXTENDED_EDGE_RINGS 0
+#endif
+
+#if ST_EXTENDED_EDGE_RINGS
+struct StEdgeRing {
+    uint4 first;
+    uint4 last;
+};
+
+inline bool stRingContainsEndpoint(StEdgeRing ring, uint v0, uint v1) {
+    return any((ring.first == v0) | (ring.first == v1) | (ring.last == v0) | (ring.last == v1));
+}
+#endif
+
 inline void evalEdgeCand(
     uint e, uint u0, uint u1, float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
+#if ST_EXTENDED_EDGE_RINGS
+    StEdgeRing adjU0, StEdgeRing adjU1, uint oe,
+#else
     thread const uint* adjU0, thread const uint* adjU1, uint oe,
+#endif
     device const float* pos, device const uint* edges,
     thread uint* bestId, thread float* bestD2, thread uint& worstIdx, thread float& worstD2
 ) {
@@ -548,8 +569,12 @@ inline void evalEdgeCand(
     if (dist2 < worstD2) {
         // Only a candidate entering Top-4 can be rejected by the crease guard.
         if ((gap2 > LOCAL_CREASE_R2 || dist2 > LOCAL_CREASE_R2) &&
+#if ST_EXTENDED_EDGE_RINGS
+            (stRingContainsEndpoint(adjU0, v0, v1) || stRingContainsEndpoint(adjU1, v0, v1))) return;
+#else
             (isInRing6(v0, adjU0) || isInRing6(v1, adjU0) ||
              isInRing6(v0, adjU1) || isInRing6(v1, adjU1))) return;
+#endif
         tryInsertTopK(oe, dist2, bestId, bestD2, worstIdx, worstD2);
     }
 }
@@ -593,6 +618,19 @@ kernel void st_prop_ee(
             ((device uint4*)eeRevIn)[e] = uint4(INVALID_ID);
         }
         uint gBase = e * 8u;
+#if ST_EXTENDED_EDGE_RINGS
+        bool hasSeed = own.x != INVALID_ID || vt0.x != INVALID_ID || vt1.x != INVALID_ID || hasRevE;
+        if (!hasSeed && effDoHash == 0u) {
+            for (uint k = 0u; k < 6u; k++) {
+                uint ne = edgeAdj8[gBase + k];
+                if (ne == INVALID_ID) break;
+                if (eeCandIn[ne * CAND_STRIDE] != INVALID_ID) {
+                    hasSeed = true;
+                    break;
+                }
+            }
+        }
+#else
         uint nbrE[6] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
         uint nbrC[6] = { INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID, INVALID_ID };
         bool hasSeed = (own.x != INVALID_ID) || (vt0.x != INVALID_ID) || (vt1.x != INVALID_ID) || hasRevE;
@@ -604,7 +642,7 @@ kernel void st_prop_ee(
             nbrC[k] = c0;
             if (c0 != INVALID_ID) hasSeed = true;
         }
-
+#endif
         // On hash steps an edge with no seeds still runs: step 3b below can find it a first candidate.
         if (!hasSeed && effDoHash == 0u) {
             ((device uint4*)eeCandOut)[e] = uint4(INVALID_ID);
@@ -618,13 +656,18 @@ kernel void st_prop_ee(
             float3 hiP = max(p0, p1);
             float trackR2 = u.queryRadius * u.queryRadius;
 
+#if ST_EXTENDED_EDGE_RINGS
+            device const StEdgeRing* rings = reinterpret_cast<device const StEdgeRing*>(vertGraph8);
+            StEdgeRing adjU0 = rings[u0], adjU1 = rings[u1];
+            uint secondarySlot = 1u + u.detectCount % 3u;
+#else
             uint adjU0[6], adjU1[6];
             uint b0 = u0 * 8u, b1 = u1 * 8u;
             for (uint k = 0u; k < 6u; k++) {
                 adjU0[k] = vertGraph8[b0 + k];
                 adjU1[k] = vertGraph8[b1 + k];
             }
-
+#endif
             uint bestId[CAND_K];
             float bestD2[CAND_K];
             for (uint k = 0u; k < CAND_K; k++) {
@@ -640,6 +683,20 @@ kernel void st_prop_ee(
             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
             evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
 
+#if ST_EXTENDED_EDGE_RINGS
+            // Keep the closest temporal seed and rotate the other probe through
+            // the remaining slots. A sparse list falls back to its runner-up.
+            for (uint k = 0u; k < 6u; k++) {
+                uint ne = edgeAdj8[gBase + k];
+                if (ne == INVALID_ID) break;
+                uint4 seeds = ((device const uint4*)eeCandIn)[ne];
+                if (seeds.x == INVALID_ID) continue;
+                uint secondary = seeds[secondarySlot];
+                if (secondary == INVALID_ID) secondary = seeds.y;
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, seeds.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, pos, edges, bestId, bestD2, worstIdx, worstD2);
+            }
+#else
             // 2) Graph-JFA: pull top-2 temporal candidates from 6 adjacent edges
             for (uint k = 0u; k < 6u; k++) {
                 if (nbrC[k] != INVALID_ID) {
@@ -647,10 +704,17 @@ kernel void st_prop_ee(
                     evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, eeCandIn[nbrE[k] * CAND_STRIDE + 1u], pos, edges, bestId, bestD2, worstIdx, worstD2);
                 }
             }
-
+#endif
             // 3) VT-Face-Derived EE: test the 3 edges of each unique face in vtCandOut[u0] U vtCandOut[u1].
             //    When a face edge fe < e (canonical owner is fe, not e), scatter reverse hint e -> eeRevOut[fe]
             //    instead of discarding the discovery.
+#if ST_EXTENDED_EDGE_RINGS
+            // Each endpoint's Top-4 already contains distinct face IDs.
+            uint eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
+            for (uint i = 0u; i < 8u; i++) {
+                uint f = i < 4u ? vt0[i] : vt1[i - 4u];
+                if (f == INVALID_ID || (i >= 4u && any(vt0 == f))) continue;
+#else
             uint candFaces[8] = { vt0.x, vt0.y, vt0.z, vt0.w, vt1.x, vt1.y, vt1.z, vt1.w };
             uint eeRevSlot = ((e * 2654435761u) + u.detectCount) & 3u;
             for (uint i = 0u; i < 8u; i++) {
@@ -661,6 +725,7 @@ kernel void st_prop_ee(
                     if (candFaces[j] == f) { dup = true; break; }
                 }
                 if (dup) continue;
+#endif
                 uint feBase = f * 3u;
                 for (uint k = 0u; k < 3u; k++) {
                     uint fe = faceEdges[feBase + k];
@@ -710,8 +775,15 @@ kernel void st_prop_ee(
             if (bestE0 != INVALID_ID) {
                 uint sBase = bestE0 * 8u;
                 for (uint k = 0u; k < 4u; k++) {
+#if ST_EXTENDED_EDGE_RINGS
+                    // Sweep the four probes through the full adjacency row over time.
+                    uint slot = (k + u.detectCount) & 7u;
+                    uint ne = edgeAdj8[sBase + slot];
+                    if (ne == INVALID_ID) continue;
+#else
                     uint ne = edgeAdj8[sBase + k];
                     if (ne == INVALID_ID) break;
+#endif
                     if (ne < e) {
                         atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
                     } else {

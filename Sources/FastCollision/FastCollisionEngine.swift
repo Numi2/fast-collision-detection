@@ -161,6 +161,7 @@ public final class FastCollisionEngine {
     private let bufFaces: MTLBuffer
     private let bufEdges: MTLBuffer
     private let bufVertGraph8: MTLBuffer
+    private let bufStEdgeNeighbors: MTLBuffer
     private let bufVertAdj8: MTLBuffer
     private let bufFaceAdj4: MTLBuffer
     private let bufFaceEdges: MTLBuffer
@@ -278,7 +279,10 @@ public final class FastCollisionEngine {
         opts.languageVersion = .version3_0
         if #available(macOS 15.0, *) { opts.mathMode = .fast } else { opts.fastMathEnabled = true }
 
-        let stLib = try device.makeLibrary(source: stSrc, options: opts)
+        // A seventh direct neighbor means the six-link propagation graph truncates a ring.
+        let stOpts = opts.copy() as! MTLCompileOptions
+        stOpts.preprocessorMacros = ["ST_EXTENDED_EDGE_RINGS": NSNumber(value: mesh.hasExtendedVertexRings ? 1 : 0)]
+        let stLib = try device.makeLibrary(source: stSrc, options: stOpts)
         let bvhOpts = opts.copy() as! MTLCompileOptions
         bvhOpts.preprocessorMacros = [
             "BVH8_TOP_K": NSNumber(value: config.resolvedBvhTopK),
@@ -312,6 +316,7 @@ public final class FastCollisionEngine {
         bufEdges      = Self.makeBuf(device, mesh.edges)
         bufVertGraph8 = Self.makeBuf(device, mesh.vertGraph8)
         bufVertAdj8   = Self.makeBuf(device, mesh.vertAdj8)
+        bufStEdgeNeighbors = mesh.hasExtendedVertexRings ? bufVertAdj8 : bufVertGraph8
         bufFaceAdj4   = Self.makeBuf(device, mesh.faceAdj4)
         bufFaceEdges  = Self.makeBuf(device, mesh.faceEdges)
         bufEdgeAdj8   = Self.makeBuf(device, mesh.edgeAdj8)
@@ -934,7 +939,7 @@ public final class FastCollisionEngine {
         enc.setBuffer(counters, offset: 0, index: 8)
         enc.setBuffer(eePair0, offset: 0, index: 9)
         enc.setBuffer(eePair1, offset: 0, index: 10)
-        enc.setBuffer(bufVertGraph8, offset: 0, index: 11)
+        enc.setBuffer(bufStEdgeNeighbors, offset: 0, index: 11)
         enc.setBuffer(bufFaceHashCount, offset: 0, index: 12)
         enc.setBuffer(bufFaceHashSlots, offset: 0, index: 13)
         enc.setBuffer(bufStDoHashFlag, offset: 0, index: 14)

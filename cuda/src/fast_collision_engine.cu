@@ -100,6 +100,7 @@ public:
     uint32_t* d_edges = nullptr;
     uint32_t* d_vertGraph8 = nullptr;
     uint4*    d_vertAdj8 = nullptr;
+    bool hasExtendedVertexRings = false;
     uint32_t* d_faceAdj4 = nullptr;
     uint32_t* d_faceEdges = nullptr;
     uint32_t* d_edgeAdj8 = nullptr;
@@ -207,6 +208,7 @@ public:
         std::vector<uint4> vertAdj4(static_cast<size_t>(v) * 2);
         for (uint32_t i = 0; i < v; ++i) {
             const size_t base = static_cast<size_t>(i) * 8;
+            if (mesh.vertAdj8[base + 6] != UINT32_MAX) hasExtendedVertexRings = true;
             vertAdj4[static_cast<size_t>(i) * 2 + 0] = make_uint4(
                 mesh.vertAdj8[base + 0], mesh.vertAdj8[base + 1],
                 mesh.vertAdj8[base + 2], mesh.vertAdj8[base + 3]);
@@ -575,7 +577,8 @@ public:
             stU, cflCheck,
             d_pos, d_stPrevPos4, d_stCflFlag, d_stDoHashFlag,
             d_faces, d_edges,
-            d_vertGraph8, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
+            d_vertGraph8, hasExtendedVertexRings ? reinterpret_cast<const uint32_t*>(d_vertAdj8) : d_vertGraph8,
+            hasExtendedVertexRings, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2,
             d_faceHashCount, d_faceHashSlots,
             vtIn, vtOut, eeIn, eeOut,
             vtRevIn, vtRevOut, eeRevIn, eeRevOut,

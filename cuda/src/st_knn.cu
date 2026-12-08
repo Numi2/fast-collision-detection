@@ -1,3 +1,4 @@
+#include <type_traits>
 #include "fcd_internal.cuh"
 
 namespace fcd {
@@ -460,6 +461,12 @@ __global__ void st_prop_vt_kernel(
     }
 }
 
+template<bool extendedRings>
+__device__ __forceinline__ bool stEdgeRingContains(uint32_t v, const uint32_t* ring) {
+    return isInRing6(v, ring) || (extendedRings && (v == ring[6] || v == ring[7]));
+}
+
+template<bool extendedRings>
 __device__ __forceinline__ void evalEdgeCand(
     uint32_t e, uint32_t u0, uint32_t u1,
     float3 p0, float3 d1, float aLenSq, float invA, float3 loP, float3 hiP,
@@ -487,13 +494,14 @@ __device__ __forceinline__ void evalEdgeCand(
     if (dist2 < worstD2) {
         // Only a candidate entering Top-4 can be rejected by the crease guard.
         if ((gap2 > LOCAL_CREASE_R2 || dist2 > LOCAL_CREASE_R2) &&
-            (isInRing6(v0, adjU0) || isInRing6(v1, adjU0) ||
-             isInRing6(v0, adjU1) || isInRing6(v1, adjU1))) return;
+            (stEdgeRingContains<extendedRings>(v0, adjU0) || stEdgeRingContains<extendedRings>(v1, adjU0) ||
+             stEdgeRingContains<extendedRings>(v0, adjU1) || stEdgeRingContains<extendedRings>(v1, adjU1))) return;
         tryInsertTopK(oe, dist2, bestId, bestD2, worstIdx, worstD2);
     }
 }
 
 // ---------- Kernel 4: VT-Face-Derived + Spatio-Temporal Graph-JFA EE Propagation (Zero Edge Hash!) ----------
+template<bool extendedRings>
 __global__ void st_prop_ee_kernel(
     StCudaParams u,
     const float* __restrict__ pos,
@@ -560,8 +568,9 @@ __global__ void st_prop_ee_kernel(
             const uint4* vg4 = reinterpret_cast<const uint4*>(vertGraph8);
             const uint4 a0 = __ldg(vg4 + u0 * 2u), a1 = __ldg(vg4 + u0 * 2u + 1u);
             const uint4 b0 = __ldg(vg4 + u1 * 2u), b1 = __ldg(vg4 + u1 * 2u + 1u);
-            const uint32_t adjU0[6] = { a0.x, a0.y, a0.z, a0.w, a1.x, a1.y };
-            const uint32_t adjU1[6] = { b0.x, b0.y, b0.z, b0.w, b1.x, b1.y };
+            const uint32_t adjU0[8] = { a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w };
+            const uint32_t adjU1[8] = { b0.x, b0.y, b0.z, b0.w, b1.x, b1.y, b1.z, b1.w };
+            const uint32_t secondarySlot = extendedRings ? 1u + u.detectCount % 3u : 1u;
 
             uint32_t bestId[CAND_K];
             float bestD2[CAND_K];
@@ -574,17 +583,20 @@ __global__ void st_prop_ee_kernel(
             float worstD2 = trackR2;
 
             // 1) Own temporal candidates
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, pos, edges, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
-            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, pos, edges, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
+            evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
 
             // 2) Graph-JFA: pull top-2 temporal candidates from 6 adjacent edges
             #pragma unroll
             for (uint32_t k = 0u; k < 6u; ++k) {
                 if (nbrC[k] != INVALID_ID) {
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, nbrC[k], pos, edges, bestId, bestD2, worstIdx, worstD2);
-                    evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, __ldg(eeCandIn + nbrE[k] * CAND_STRIDE + 1u), pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, nbrC[k], pos, edges, bestId, bestD2, worstIdx, worstD2);
+                    const uint32_t* candidates = eeCandIn + nbrE[k] * CAND_STRIDE;
+                    uint32_t secondary = __ldg(candidates + secondarySlot);
+                    if (extendedRings && secondary == INVALID_ID) secondary = __ldg(candidates + 1u);
+                    evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, pos, edges, bestId, bestD2, worstIdx, worstD2);
                 }
             }
 
@@ -610,7 +622,7 @@ __global__ void st_prop_ee_kernel(
                     if (fe < e) {
                         eeRevOut[fe * 4u + ((eeRevSlot + k) & 3u)] = e;
                     } else {
-                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                        evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
                     }
                 }
             }
@@ -635,7 +647,7 @@ __global__ void st_prop_ee_kernel(
                         if (fe < e) {
                             eeRevOut[fe * 4u + ((eeRevSlot + s + k) & 3u)] = e;
                         } else {
-                            evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                            evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, pos, edges, bestId, bestD2, worstIdx, worstD2);
                         }
                     }
                 }
@@ -644,10 +656,10 @@ __global__ void st_prop_ee_kernel(
             // 3c) NN-Descent / CAGRA reverse-neighbor feedback (evaluated after step 3b so midpoint
             //     bucket seeding still runs when an edge has open slots before reverse hints arrive)
             if (hasRevE) {
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, pos, edges, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
-                evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.x, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.y, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.z, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, pos, edges, bestId, bestD2, worstIdx, worstD2);
             }
 
             // 4) Post-JFA 1-ring edge expansion around closest edge (with canonical reverse scatter for ne < e)
@@ -661,12 +673,16 @@ __global__ void st_prop_ee_kernel(
                 const uint32_t sBase = bestE0 * 8u;
                 #pragma unroll
                 for (uint32_t k = 0u; k < 4u; ++k) {
-                    const uint32_t ne = __ldg(edgeAdj8 + sBase + k);
-                    if (ne == INVALID_ID) break;
+                    const uint32_t slot = (k + (extendedRings ? u.detectCount : 0u)) & 7u;
+                    const uint32_t ne = __ldg(edgeAdj8 + sBase + slot);
+                    if (ne == INVALID_ID) {
+                        if (extendedRings) continue;
+                        break;
+                    }
                     if (ne < e) {
                         eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)] = e;
                     } else {
-                        evalEdgeCand(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, pos, edges, bestId, bestD2, worstIdx, worstD2);
+                        evalEdgeCand<extendedRings>(e, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, pos, edges, bestId, bestD2, worstIdx, worstD2);
                     }
                 }
                 #pragma unroll
@@ -720,6 +736,8 @@ cudaError_t launchStKnn(
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint32_t* d_vertGraph8,
+    const uint32_t* d_eeVertexNeighbors,
+    bool extendedEdgeRings,
     const uint32_t* d_faceAdj4,
     const uint32_t* d_faceEdges,
     const uint32_t* d_edgeAdj8,
@@ -774,15 +792,19 @@ cudaError_t launchStKnn(
 
     const uint32_t eeBlocks = (params.edgeCount + 127u) / 128u;
     if (eeBlocks > 0u) {
-        st_prop_ee_kernel<<<eeBlocks, 128, 0, stream>>>(
-            params, d_pos, d_edges, d_edgeAdj8,
-            d_vtCandOut, d_faceEdges,
-            d_eeCandIn, d_eeCandOut,
-            d_pairCounts, d_eePair0, d_eePair1,
-            d_vertGraph8, d_faceHashCount, d_faceHashSlots,
-            d_stDoHashFlag,
-            d_eeRevIn, d_eeRevOut
-        );
+        auto launchEdges = [&](auto extended) {
+            st_prop_ee_kernel<decltype(extended)::value><<<eeBlocks, 128, 0, stream>>>(
+                params, d_pos, d_edges, d_edgeAdj8,
+                d_vtCandOut, d_faceEdges,
+                d_eeCandIn, d_eeCandOut,
+                d_pairCounts, d_eePair0, d_eePair1,
+                d_eeVertexNeighbors, d_faceHashCount, d_faceHashSlots,
+                d_stDoHashFlag,
+                d_eeRevIn, d_eeRevOut
+            );
+        };
+        if (extendedEdgeRings) launchEdges(std::true_type{});
+        else launchEdges(std::false_type{});
     }
     return cudaGetLastError();
 }

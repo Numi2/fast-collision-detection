@@ -134,6 +134,8 @@ cudaError_t launchStKnn(
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint32_t* d_vertGraph8,
+    const uint32_t* d_eeVertexNeighbors,
+    bool extendedEdgeRings,
     const uint32_t* d_faceAdj4,
     const uint32_t* d_faceEdges,
     const uint32_t* d_edgeAdj8,

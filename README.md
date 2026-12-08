@@ -54,3 +54,20 @@ VARIANT=gated ./score --json score-after.json
 Run `python3 repro/summarize.py` from the evidence checkout to print the tables. The `raw/` directory contains individual GPU frame timings in milliseconds, quality scores, independent scoreboards and proposal counts. Timing files group frames by trajectory. The quality score array contains VT critical, EE critical, VT Top-4, EE Top-4 (percentages), and pair bloat (ratio), in that order. Quality runs interleave two independent baseline engines and one candidate; each `rep` has two baseline rows and one candidate row per scene and stride. A proposal trace is diagnostic and does not time the shipping kernel.
 
 The direct-neighbor table holds up to eight IDs per vertex. Higher-degree vertices continue to use that bounded representation. The measurements cover Suite v3. The observed candidate search is approximate.
+
+
+## Runtime-compiled Metal on M4 Pro
+
+Sequential scoreboard runs can differ with GPU load. In the single native before/after scoreboards, sleeve GPU time increased in both configurations even as suite totals decreased. We therefore compiled the two source shaders through the production Metal runtime in the same process and alternated them on identical frames. The table shows the median paired change over 120 trajectories per cell, independently with and without copying the output pairs to the CPU. The timer is GPU time in both cases.
+
+| Scene | GPU-only, s=2 | GPU-only, s=1 | With pair readback, s=2 | With pair readback, s=1 |
+|---|---:|---:|---:|---:|
+| Sleeve | -2.69% | -2.44% | -2.75% | -2.04% |
+| Unstructured | -3.70% | -2.35% | -2.65% | -2.47% |
+| Coarse-on-Fine | -4.94% | -3.53% | -4.87% | -3.61% |
+
+```sh
+python3 repro/native.py /path/to/fast-collision-detection /tmp/stknn-native
+cd /tmp/stknn-native
+BASE_SHADER="$PWD/original.metal" READBACK=1 VARIANTS=base,gated REPS=120 SCENE=Sleeve MODE=time .build/release/fcd-bench native.json
+```
